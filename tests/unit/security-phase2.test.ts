@@ -17,6 +17,7 @@ const PROD_OK = {
   EMAIL_PROVIDER: "outbox",
   MALWARE_SCANNER: "none",
   TRUST_PROXY: "true",
+  EXAM_OPTION_TOKEN_SECRET: "ab".repeat(32),
 };
 
 describe("environment validation", () => {
@@ -33,7 +34,7 @@ describe("environment validation", () => {
     } catch (err) {
       message = (err as Error).message;
     }
-    for (const key of ["APP_URL", "STORAGE_DRIVER", "EMAIL_PROVIDER", "MALWARE_SCANNER", "TRUST_PROXY"]) expect(message).toContain(key);
+    for (const key of ["APP_URL", "STORAGE_DRIVER", "EMAIL_PROVIDER", "MALWARE_SCANNER", "TRUST_PROXY", "EXAM_OPTION_TOKEN_SECRET"]) expect(message).toContain(key);
     expect(message).not.toContain("s3cr3t-value");
     expect(() => parseEnv({ NODE_ENV: "production" })).toThrow(/DATABASE_URL is required/);
   });
@@ -47,6 +48,25 @@ describe("environment validation", () => {
     expect(() => parseEnv({ ...PROD_OK, MALWARE_SCANNER: "test" })).toThrow(/MALWARE_SCANNER "test"/);
     expect(() => parseEnv({ ...PROD_OK, DATABASE_URL: "postgresql://u:p@db:5432/assessment_test" })).toThrow(/test database/);
     expect(parseEnv(PROD_OK)).toMatchObject({ APP_URL: PROD_OK.APP_URL, TRUST_PROXY: true, EMAIL_PROVIDER: "outbox" });
+  });
+
+  it("the option-token key: required in production, at least 32 bytes (hex or base64) wherever it is set, never echoed", () => {
+    const weak = "short-but-not-32-bytes";
+    let message = "";
+    try {
+      parseEnv({ ...PROD_OK, EXAM_OPTION_TOKEN_SECRET: weak });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toMatch(/EXAM_OPTION_TOKEN_SECRET must be at least 32 random bytes/);
+    expect(message).not.toContain(weak);
+    expect(() => parseEnv({ ...PROD_OK, EXAM_OPTION_TOKEN_SECRET: undefined })).toThrow(/EXAM_OPTION_TOKEN_SECRET is required in production/);
+    expect(() => parseEnv({ ...PROD_OK, EXAM_OPTION_TOKEN_SECRET: "ab".repeat(31) })).toThrow(/at least 32/); // 31 bytes of hex
+    expect(() => parseEnv({ ...PROD_OK, EXAM_OPTION_TOKEN_SECRET: Buffer.alloc(32, 7).toString("base64url") })).not.toThrow();
+    expect(() => parseEnv({ ...PROD_OK, EXAM_OPTION_TOKEN_SECRET: "CHANGE_ME_GENERATE_32_RANDOM_BYTES" })).toThrow(/at least 32/); // the .env.example placeholder
+    // Outside production it may be unset (the exam then refuses to deliver questions), but never weak.
+    expect(() => parseEnv({ NODE_ENV: "development", DATABASE_URL: "postgresql://u:p@localhost:5432/assessment_dev" })).not.toThrow();
+    expect(() => parseEnv({ NODE_ENV: "development", DATABASE_URL: "postgresql://u:p@localhost:5432/assessment_dev", EXAM_OPTION_TOKEN_SECRET: weak })).toThrow(/at least 32/);
   });
 
   it("`next build` isn't a server start: production rules are checked when the server starts instead", () => {

@@ -1,0 +1,14 @@
+{
+  "name": "accredian-loadtest",
+  "private": true,
+  "description": "Load-test harness for the Accredian Assessment Platform (Playwright browser tests). Separate from the app: nothing here is deployed.",
+  "type": "module",
+  "scripts": {
+    "pw": "playwright test --config playwright.config.ts",
+    "pw:list": "playwright test --config playwright.config.ts --list"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.56.1",
+    "@types/node": "^22.20.5"
+  }
+}

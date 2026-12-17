@@ -79,7 +79,7 @@ describe("loginAction", () => {
   it.each([
     [Role.ADMIN, "admin@example.com", "/admin"],
     [Role.EXAMINER, "examiner@example.com", "/examiner"],
-    [Role.REVIEWER, "reviewer@example.com", "/reviewer"],
+    [Role.REVIEWER, "reviewer@example.com", "/proctor"],
   ] as const)("signs in a %s and redirects to %s", async (role, email, home) => {
     await createUser({ email, role });
 
@@ -271,9 +271,9 @@ describe("session lookup and area guards", () => {
     await expect(getCurrentUser()).resolves.toMatchObject({ email: "reviewer@example.com", role: Role.REVIEWER });
   });
 
-  it("sends anonymous visitors to /login", async () => {
+  it("sends anonymous visitors to sign in (learner areas: /learner/login)", async () => {
     await expect(requireRole(Role.ADMIN)).rejects.toMatchObject({ url: "/login" });
-    await expect(requireAreaUser(Role.LEARNER)).rejects.toMatchObject({ url: "/login" });
+    await expect(requireAreaUser(Role.LEARNER)).rejects.toMatchObject({ url: "/learner/login" });
   });
 
   it("lets a learner with an exam session into /learner", async () => {
@@ -311,7 +311,7 @@ describe("session lookup and area guards", () => {
     await signIn("learner1@example.com", Role.LEARNER);
     await db.user.updateMany({ data: { status: UserStatus.DISABLED } });
 
-    await expect(requireAreaUser(Role.LEARNER)).rejects.toMatchObject({ url: "/login" });
+    await expect(requireAreaUser(Role.LEARNER)).rejects.toMatchObject({ url: "/learner/login" });
   });
 });
 

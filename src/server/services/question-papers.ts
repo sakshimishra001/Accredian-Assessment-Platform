@@ -9,6 +9,8 @@ import { hasOptions } from "@/lib/questions/types";
 import { responseConfigSchema } from "@/lib/validation/files";
 import type { QuestionData } from "@/lib/validation/question";
 import { AuditAction, recordAudit } from "../audit";
+import { toStringArray } from "@/lib/json-arrays";
+import { insensitive } from "../db-filters";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin } from "../authz";
 import { db, type DbTx } from "../db";
@@ -185,7 +187,7 @@ export async function listQuestionPapers(actor: SessionUser, filters: { courseId
   const rows = await db.questionPaper.findMany({
     where: {
       ...(filters.courseId ? { courseId: filters.courseId } : {}),
-      ...(q ? { name: { contains: q, mode: "insensitive" } } : {}),
+      ...(q ? { name: insensitive({ contains: q }) } : {}),
     },
     orderBy: [{ updatedAt: "desc" }],
     take: 200,
@@ -284,7 +286,7 @@ function toQuestionItem(row: ItemRow, number: string): PaperQuestionItem {
     marks: row.marks?.toNumber() ?? 0,
     negativeMarks: row.negativeMarks.toNumber(),
     question: row.snapshot as unknown as QuestionSnapshot,
-    response: { type: row.responseType, allowedFileTypes: row.allowedFileTypes, maxFileSizeMb: row.maxFileSizeMb, maxFiles: row.maxFiles, fileRequired: row.fileRequired },
+    response: { type: row.responseType, allowedFileTypes: toStringArray(row.allowedFileTypes, "PaperQuestion.allowedFileTypes"), maxFileSizeMb: row.maxFileSizeMb, maxFiles: row.maxFiles, fileRequired: row.fileRequired },
     materials: row.materials,
   };
 }
@@ -507,6 +509,7 @@ export async function insertPaperQuestion(
       negativeMarks: data.negativeMarks,
       snapshot: asJson(buildSnapshot(question)),
       questionVersion: question.version,
+      allowedFileTypes: [],
     },
     select: { id: true, questionId: true, position: true },
   });
@@ -515,7 +518,7 @@ export async function insertPaperQuestion(
 export async function insertPaperGroup(tx: DbTx, paperId: string, sectionId: string, data: GroupData) {
   const snapshot: GroupSnapshot = { kind: "group", groupType: data.groupType, text: data.text, passage: data.passage };
   return tx.paperQuestion.create({
-    data: { paperId, sectionId, parentId: null, position: await nextPosition(tx, sectionId, null), groupType: data.groupType, snapshot: asJson(snapshot) },
+    data: { paperId, sectionId, parentId: null, position: await nextPosition(tx, sectionId, null), groupType: data.groupType, snapshot: asJson(snapshot), allowedFileTypes: [] },
     select: { id: true, position: true },
   });
 }
@@ -701,7 +704,7 @@ export async function createPaperRevision(actor: SessionUser, paperId: string) {
             snapshot: it.snapshot as Prisma.InputJsonValue,
             questionVersion: it.questionVersion,
             responseType: it.responseType,
-            allowedFileTypes: it.allowedFileTypes,
+            allowedFileTypes: toStringArray(it.allowedFileTypes, "PaperQuestion.allowedFileTypes"),
             maxFileSizeMb: it.maxFileSizeMb,
             maxFiles: it.maxFiles,
             fileRequired: it.fileRequired,

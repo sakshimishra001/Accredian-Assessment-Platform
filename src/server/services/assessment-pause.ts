@@ -1,5 +1,5 @@
 import "server-only";
-import { emitMonitoringEvent, transaction } from "../realtime/publish";
+import { emitMonitoringEvent, retryableTransaction } from "../realtime/publish";
 import { AssessmentStatus, AttemptStatus } from "@/generated/prisma/enums";
 import { liveControlIssues, STATUS_LABEL } from "@/lib/assessments/lifecycle";
 import { ConflictError, NotFoundError } from "@/lib/errors";
@@ -46,7 +46,7 @@ export async function pauseAssessment(actor: SessionUser, id: string, now: Date 
   // Attempts whose time ran out before the pause are closed first, so the pause can't revive them.
   await closeExpiredAttempts(now, id);
 
-  return transaction(async (tx) => {
+  return retryableTransaction("assessment.pause", async (tx) => {
     const { count } = await tx.assessment.updateMany({ where: { id, status: AssessmentStatus.ACTIVE, endAt: { gt: now } }, data: { status: AssessmentStatus.PAUSED, pausedAt: now } });
     if (count === 0) throw new ConflictError("The assessment changed in the meantime. Reload and try again.");
     const running = await tx.assessmentAttempt.count({ where: { assessmentId: id, status: AttemptStatus.IN_PROGRESS } });
@@ -65,7 +65,7 @@ export async function resumeAssessment(actor: SessionUser, id: string, now: Date
   if (a.status !== AssessmentStatus.PAUSED || !a.pausedAt) refuse(a.status, "resume");
   const pausedAt = a.pausedAt!;
 
-  return transaction(async (tx) => {
+  return retryableTransaction("assessment.resume", async (tx) => {
     const { count } = await tx.assessment.updateMany({
       where: { id, status: AssessmentStatus.PAUSED, pausedAt, endAt: { gt: now } },
       data: { status: AssessmentStatus.ACTIVE, pausedAt: null },

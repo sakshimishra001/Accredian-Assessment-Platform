@@ -1,0 +1,110 @@
+# LOCAL VERIFICATION ENVIRONMENT — not a production infrastructure specification.
+#
+# Runs the production images against a disposable MySQL 8.4 on this machine, to check the Docker
+# package before handing it to infrastructure. Production uses managed services (Cloud SQL, Redis,
+# GCS, a load balancer with TLS) configured by DevOps: see docs/deployment/DOCKER.md.
+#
+#   cp docker/compose.env.example docker/.env.compose.local     # ignored by git; set the values
+#   docker compose -f docker/compose.mysql.yml --env-file docker/.env.compose.local up -d mysql
+#   docker compose -f docker/compose.mysql.yml --env-file docker/.env.compose.local run --rm migrate
+#   docker compose -f docker/compose.mysql.yml --env-file docker/.env.compose.local up -d web worker
+#   docker compose -f docker/compose.mysql.yml --env-file docker/.env.compose.local down      # keeps data
+#   docker compose -f docker/compose.mysql.yml --env-file docker/.env.compose.local down -v   # deletes it
+#
+# Its own project name, network, MySQL container and named volume: it never touches the development
+# PostgreSQL container or any other database. Migrations run only when you run `migrate` yourself.
+
+name: aap-docker-verify
+
+x-app-env: &app-env
+  NODE_ENV: production
+  DB_PROVIDER: mysql
+  DATABASE_URL: mysql://${MYSQL_APP_USER:?set MYSQL_APP_USER}:${MYSQL_APP_PASSWORD:?set MYSQL_APP_PASSWORD}@mysql:3306/${MYSQL_DATABASE:?set MYSQL_DATABASE}
+  DB_POOL_MAX: "5"
+  # Production rules apply: APP_URL must be https and not localhost. Locally the containers are reached
+  # over plain http on 127.0.0.1; this placeholder only satisfies validation (see the guide).
+  APP_URL: ${APP_URL:?set APP_URL}
+  STORAGE_DRIVER: local
+  STORAGE_LOCAL_DIR: /app/storage
+  EMAIL_PROVIDER: outbox
+  MALWARE_SCANNER: none
+  TRUST_PROXY: "false"
+  REDIS_DRIVER: memory
+  EXAM_OPTION_TOKEN_SECRET: ${EXAM_OPTION_TOKEN_SECRET:?set EXAM_OPTION_TOKEN_SECRET}
+
+services:
+  mysql:
+    image: container-registry.oracle.com/mysql/community-server:8.4
+    command: ["mysqld", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_as_ci", "--default-time-zone=+00:00"]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_APP_USER}
+      MYSQL_PASSWORD: ${MYSQL_APP_PASSWORD}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    ports:
+      - "127.0.0.1:${MYSQL_HOST_PORT:-3308}:3306"
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u\"$$MYSQL_USER\" -p\"$$MYSQL_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  # One-off: apply the schema migrations. Never runs by itself (`docker compose run --rm migrate`).
+  migrate:
+    image: accredian-assessment-migrate:local
+    build: { context: .., dockerfile: Dockerfile, target: migrate }
+    profiles: ["tools"]
+    environment:
+      MYSQL_DIRECT_URL: mysql://${MYSQL_APP_USER}:${MYSQL_APP_PASSWORD}@mysql:3306/${MYSQL_DATABASE}
+    depends_on:
+      mysql: { condition: service_healthy }
+
+  web:
+    image: accredian-assessment-web:local
+    build: { context: .., dockerfile: Dockerfile, target: web, args: { DB_PROVIDER: mysql } }
+    environment: *app-env
+    ports:
+      - "127.0.0.1:${WEB_HOST_PORT:-3100}:3000"
+    volumes:
+      - app-storage:/app/storage
+    depends_on:
+      mysql: { condition: service_healthy }
+    # Readiness (database reachable) for local checks; the image's own HEALTHCHECK is liveness only.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    restart: unless-stopped
+
+  worker:
+    image: accredian-assessment-worker:local
+    build: { context: .., dockerfile: Dockerfile, target: worker, args: { DB_PROVIDER: mysql } }
+    environment: *app-env
+    volumes:
+      - app-storage:/app/storage
+    depends_on:
+      mysql: { condition: service_healthy }
+    # No health endpoint: the worker logs JSON lines and exits non-zero on a startup failure.
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  # Optional: the email outbox worker. Emails are recorded, not sent (no provider is integrated).
+  outbox:
+    image: accredian-assessment-worker:local
+    profiles: ["outbox"]
+    command: ["dist/scripts/outbox-worker.mjs"]
+    environment: *app-env
+    depends_on:
+      mysql: { condition: service_healthy }
+    # SIGTERM: the worker lets the email being sent finish (8 s grace) and hands the rest back.
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
+  app-storage:

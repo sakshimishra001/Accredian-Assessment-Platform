@@ -1,3 +1,4 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { summarizeEvents, summarizeViolations } from "@/lib/proctoring/violation-summary";
 
@@ -102,7 +103,7 @@ const fakeDb = {
 vi.mock("@/server/db", () => ({ db: fakeDb }));
 vi.mock("@/server/services/assessments", () => ({ syncTimeBasedStatuses: async () => undefined, creditPause: async () => undefined }));
 vi.mock("@/server/services/attempts", async (importOriginal) => ({ ...(await importOriginal<object>()), closeExpiredAttempts: async () => 0 }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
 
 const { listProctorAssessments, getProctorMonitoring, getProctorAttempt, authorizeMonitoringStream, getProctorViolationAlert } = await import("@/server/services/proctor-monitoring");
 const { manualActionText, timelineRows } = await import("@/app/proctor/assessments/[id]/attempts/[attemptId]/proctor-timeline");
@@ -366,7 +367,7 @@ describe("learner presence (phase 6)", () => {
   beforeEach(() => presenceStore.clear());
 
   it("an assigned proctor (and an administrator) sees who is connected and when they were last seen", async () => {
-    presenceStore.heartbeat({ attemptId: "att-lina", assessmentId: "exam-A", learnerId: "lina", connectionId: CONN });
+    await presenceStore.heartbeat({ attemptId: "att-lina", assessmentId: "exam-A", learnerId: "lina", connectionId: CONN });
     for (const who of ["pat", "admin"]) {
       const m = await getProctorMonitoring(actor(who), "exam-A", NOW);
       const p = m.attempts.find((t) => t.id === "att-lina")!.presence;
@@ -380,8 +381,8 @@ describe("learner presence (phase 6)", () => {
   });
 
   it("an unassigned proctor can't see presence (not found), nor another assessment's", async () => {
-    presenceStore.heartbeat({ attemptId: "att-lina", assessmentId: "exam-A", learnerId: "lina", connectionId: CONN });
-    presenceStore.heartbeat({ attemptId: "att-mia", assessmentId: "exam-B", learnerId: "mia", connectionId: CONN });
+    await presenceStore.heartbeat({ attemptId: "att-lina", assessmentId: "exam-A", learnerId: "lina", connectionId: CONN });
+    await presenceStore.heartbeat({ attemptId: "att-mia", assessmentId: "exam-B", learnerId: "mia", connectionId: CONN });
     await expect(getProctorMonitoring(actor("quinn"), "exam-A", NOW)).rejects.toBeInstanceOf(NotFoundError);
     await expect(getProctorAttempt(actor("quinn"), "exam-A", "att-lina", NOW)).rejects.toBeInstanceOf(NotFoundError);
     await expect(getProctorMonitoring(actor("pat"), "exam-B", NOW)).rejects.toBeInstanceOf(NotFoundError);
@@ -392,7 +393,7 @@ describe("learner presence (phase 6)", () => {
   });
 
   it("an attempt that has ended is never shown as online", async () => {
-    presenceStore.heartbeat({ attemptId: "att-leo", assessmentId: "exam-A", learnerId: "leo", connectionId: CONN });
+    await presenceStore.heartbeat({ attemptId: "att-leo", assessmentId: "exam-A", learnerId: "leo", connectionId: CONN });
     const r = await getProctorAttempt(actor("pat"), "exam-A", "att-leo", NOW);
     expect(r.attempt.status).toBe("SUBMITTED");
     expect(r.presence.online).toBe(false);

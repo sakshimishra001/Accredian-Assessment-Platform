@@ -6,6 +6,7 @@ import { parseIstInput } from "@/lib/datetime";
 import { ConflictError, NotFoundError, ValidationError, type FieldErrors } from "@/lib/errors";
 import { assessmentCommunicationSchema, templateSchema, templateUpdateSchema } from "@/lib/validation/communication";
 import { AuditAction, recordAudit } from "../audit";
+import { insensitive } from "../db-filters";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin } from "../authz";
 import { db } from "../db";
@@ -98,9 +99,10 @@ export async function updateTemplate(actor: SessionUser, id: string, raw: unknow
 /** Copy a template as a new draft ("Name (Copy)", "Name (Copy 2)", …). */
 export async function duplicateTemplate(actor: SessionUser, id: string) {
   const source = await getTemplate(actor, id);
-  const taken = new Set((await db.communicationTemplate.findMany({ where: { name: { startsWith: `${source.name} (Copy` } }, select: { name: true } })).map((t) => t.name));
+  // Names are unique case-insensitively on MySQL (its collation): "welcome (copy)" takes "Welcome (Copy)" too.
+  const taken = new Set((await db.communicationTemplate.findMany({ where: { name: { startsWith: `${source.name} (Copy` } }, select: { name: true } })).map((t) => t.name.toLowerCase()));
   let name = `${source.name} (Copy)`;
-  for (let n = 2; taken.has(name); n++) name = `${source.name} (Copy ${n})`;
+  for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${source.name} (Copy ${n})`;
   const { type, trigger, subject, body, fromName, fromEmail, replyTo } = source;
   return createTemplate(actor, { type, trigger, subject, body, fromName, fromEmail, replyTo, name: name.slice(0, 120), status: TemplateStatus.DRAFT });
 }
@@ -316,7 +318,7 @@ export async function listCommunicationLog(actor: SessionUser, filters: { assess
   return db.communicationLog.findMany({
     where: {
       ...(filters.assessmentId ? { assessmentId: filters.assessmentId } : {}),
-      ...(q ? { OR: [{ recipientEmail: { contains: q, mode: "insensitive" } }, { subject: { contains: q, mode: "insensitive" } }] } : {}),
+      ...(q ? { OR: [{ recipientEmail: insensitive({ contains: q }) }, { subject: insensitive({ contains: q }) }] } : {}),
     },
     orderBy: { createdAt: "desc" },
     take: 500,

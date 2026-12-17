@@ -1,0 +1,15 @@
+{
+  "node": "v24.13.0",
+  "out": [
+    {
+      "name": "T5b policy=exclusive + singletonKey suppresses duplicates per key",
+      "ok": true,
+      "detail": "same key second=null, other key=id"
+    },
+    {
+      "name": "T8b abandoned job is expired and returned to retry",
+      "ok": false,
+      "detail": "state=retry, retry_count=0, after ~61 s"
+    }
+  ]
+}

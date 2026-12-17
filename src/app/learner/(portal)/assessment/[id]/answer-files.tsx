@@ -2,7 +2,8 @@
 
 import { useRef, useState } from "react";
 import { Paperclip, RefreshCw, Trash2, Upload } from "lucide-react";
-import { FileChip, uploadFile, type FileMeta } from "@/components/files/file-preview";
+import { uploadDirectOrProxied } from "@/components/files/direct-upload";
+import { FileChip, type FileMeta } from "@/components/files/file-preview";
 import { Button } from "@/components/ui/button";
 import { formatBytes } from "@/lib/files/types";
 import { expectNativeDialog } from "@/lib/proctoring/expected-interactions";
@@ -60,7 +61,11 @@ export function AnswerFiles({
     setError(null);
     if (file.size > config.maxFileSizeMb * 1024 * 1024) return setError(`The file is too large (${formatBytes(file.size)}). The limit is ${config.maxFileSizeMb} MB.`);
     setBusy(replacing ? "Replacing…" : "Uploading…");
-    const r = await uploadFile<{ attachmentId: string; file: FileMeta }>(`/api/attempts/${attemptId}/files`, { assessmentQuestionId, replaceAttachmentId: replacing ?? undefined }, file);
+    const r = await uploadDirectOrProxied<{ attachmentId: string; file: FileMeta }>(
+      { purpose: "answer", attemptId, assessmentQuestionId, replaceAttachmentId: replacing ?? undefined },
+      { url: `/api/attempts/${attemptId}/files`, fields: { assessmentQuestionId, replaceAttachmentId: replacing ?? undefined } },
+      file,
+    );
     setBusy(null);
     if (!r.ok) {
       if (/already been submitted|Time is up/.test(r.error)) return onClosed(r.error);

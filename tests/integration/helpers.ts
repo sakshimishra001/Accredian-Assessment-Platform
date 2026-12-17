@@ -1,19 +1,38 @@
 import { AssessmentStatus, ExamCredentialStatus, Role, UserStatus } from "@/generated/prisma/enums";
 import { hashPassword } from "@/server/auth/password";
 import type { SessionUser } from "@/server/auth/session";
-import { db } from "@/server/db";
+import { databaseProvider, db } from "@/server/db";
 import { resetLoginThrottle } from "@/server/security/login-throttle";
 import { resetRecentlyRecorded } from "@/server/security/recent";
 import { addPaperQuestion, addSection, createQuestionPaper } from "@/server/services/question-papers";
+import { checkConnectedTestDatabase } from "./test-database-guard";
 
 export const TEST_PASSWORD = "correct-horse-battery";
+
+/**
+ * A Prisma filter on one top-level key of a JSON column, on either database: PostgreSQL takes the path
+ * as an array (["key"]), MySQL as a JSON path string ("$.key"). Typed loosely because each generated
+ * client accepts only its own form.
+ */
+export function jsonKeyEquals(key: string, equals: unknown): never {
+  return (databaseProvider === "mysql" ? { path: `$.${key}`, equals } : { path: [key], equals }) as never;
+}
 
 let cachedHash: string | undefined;
 
 export async function resetDatabase() {
-  // Defence in depth (getTestDatabaseUrl already checks the URL): never wipe a non-test database.
+  if (databaseProvider === "mysql") {
+    // MySQL (vitest.mysql.config.mts): the same tables as the TRUNCATE … CASCADE below, emptied on a
+    // separate connection that first checks DATABASE() = assessment_test on MySQL 8.4 (mysql-reset.ts).
+    const { emptyMysqlTestDatabase } = await import("./mysql-reset");
+    await emptyMysqlTestDatabase(process.env.DATABASE_URL ?? "", "reset");
+    resetLoginThrottle();
+    resetRecentlyRecorded();
+    return;
+  }
+  // Defence in depth (getTestDatabaseUrl already checks the URL): never wipe any database but assessment_test.
   const [{ name }] = await db.$queryRawUnsafe<{ name: string }[]>("SELECT current_database() AS name");
-  if (!/test/i.test(name) || process.env.NODE_ENV === "production") throw new Error(`Refusing to reset database "${name}": not a test database.`);
+  checkConnectedTestDatabase(name, process.env.NODE_ENV);
   // In-process sign-in throttle counters are per process; start each test clean.
   resetLoginThrottle();
   resetRecentlyRecorded();

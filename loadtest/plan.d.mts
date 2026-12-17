@@ -1,0 +1,37 @@
+export declare const MCQ_COUNT: number;
+export declare const SA_COUNT: number;
+export declare const OPTIONS_PER_MCQ: number;
+export declare const CHANGED_MCQS: number;
+export declare const EXTENSION_MINUTES: number;
+export declare function correctOption(q: number): number;
+export declare function mcqFinalOption(i: number, q: number): number;
+export declare function mcqFirstOption(i: number, q: number): number;
+export declare function saText(i: number, q: number): string;
+export declare function expectedObjectiveScore(i: number): number;
+export declare function doesFocusViolation(i: number): boolean;
+export declare function doesClipboardViolation(i: number): boolean;
+export declare function doesCameraBlip(i: number): boolean;
+export declare function expectedCountedViolations(i: number): number;
+export declare function submitsManually(i: number): boolean;
+export declare function startsLate(i: number, users: number): boolean;
+export interface Profile {
+  loginLeadS: number;
+  loginSpreadS: number;
+  startSpreadS: number;
+  answerGapS: number;
+  lateAnswerGapS: number;
+  evidenceMinS: number;
+  evidenceMaxS: number;
+  focusAtS: number;
+  clipboardAtS: number;
+  cameraBlipAtS: number;
+  notifyAtS: number;
+  extAtS: number;
+  lateStartS: number;
+  spikeAtS: number;
+  spikeSpreadS: number;
+  autoGroupSubmitAtS: number | null;
+  proctorDetailEveryS: number;
+  endS: number;
+}
+export declare const PROFILES: { quick: Profile; full: Profile };

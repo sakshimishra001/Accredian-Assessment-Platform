@@ -1,0 +1,1186 @@
+// Assessment Management Platform — MySQL 8.4 schema (Task 2.1 foundation).
+//
+// A parallel copy of prisma/schema.prisma (PostgreSQL), which remains the active schema. It must keep
+// the same models, fields, relations, enums, unique constraints and indexes; only the documented
+// MySQL type mappings differ (docs/implementation/mysql/SCHEMA_MAPPING.md). The parity test
+// tests/unit/mysql-schema-parity.test.ts fails when the two drift apart.
+//
+// - Every table uses utf8mb4 / utf8mb4_0900_as_ci (set in the migration SQL, enforced by the test).
+// - IDs and other short strings: VARCHAR(191). Longer text: TEXT / MEDIUMTEXT, from validation limits.
+// - PostgreSQL String[] columns are JSON arrays here, with no database default.
+// - DateTime is DATETIME(3), always UTC (adapter timezone '+00:00', server default_time_zone=+00:00).
+// - The client below is NOT generated yet; nothing in the application uses this schema.
+//
+// Original header:
+// Assessment Management Platform — database schema.
+// Phase 1: identity, sessions, courses/batches, audit log.
+// Phase 2: question bank and assessments.
+// Milestone 2: learner identity, assessment candidates, exam credentials, examiner assignment.
+// Attempt and evaluation models are added in later phases.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../../src/generated/prisma-mysql"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+enum Role {
+  ADMIN
+  LEARNER
+  EXAMINER
+  /// Doctor / subject-matter reviewer who approves question papers.
+  REVIEWER
+}
+
+enum UserStatus {
+  ACTIVE
+  DISABLED
+}
+
+model User {
+  id           String     @id @default(cuid()) @db.VarChar(191)
+  /// Always stored trimmed and lower-cased. The learner's login identifier (no separate training ID).
+  email        String     @unique @db.VarChar(254)
+  name         String     @db.VarChar(255)
+  /// bcrypt hash. Staff (admin, examiner, reviewer) set theirs through a one-time link; a learner's is
+  /// issued by an administrator and is their one password for all their assigned assessments (null
+  /// until issued — such a learner can still sign in with a legacy exam credential).
+  passwordHash String?    @db.VarChar(191)
+  role         Role
+  status       UserStatus @default(ACTIVE)
+  lastLoginAt  DateTime?  @db.DateTime(3)
+  createdAt    DateTime   @default(now()) @db.DateTime(3)
+  updatedAt    DateTime   @updatedAt @db.DateTime(3)
+
+  sessions             Session[]
+  batchMemberships     BatchMember[]
+  auditLogs            AuditLog[]
+  questionsCreated     Question[]             @relation("QuestionCreatedBy")
+  assessmentsCreated   Assessment[]           @relation("AssessmentCreatedBy")
+  candidacies          AssessmentCandidate[]  @relation("CandidateLearner")
+  examinerCandidates   AssessmentCandidate[]  @relation("CandidateExaminer")
+  credentialsIssued    ExamCredential[]       @relation("CredentialIssuedBy")
+  credentialsRevoked   ExamCredential[]       @relation("CredentialRevokedBy")
+  papersCreated        QuestionPaper[]        @relation("PaperCreatedBy")
+  attempts             AssessmentAttempt[]
+  evaluationsFinalized AssessmentAttempt[]    @relation("AttemptEvaluationFinalizedBy")
+  attemptsTerminated   AssessmentAttempt[]    @relation("AttemptTerminatedBy")
+  extensionsGranted    AttemptTimeExtension[] @relation("ExtensionGrantedBy")
+  responsesEvaluated   AttemptResponse[]      @relation("ResponseEvaluatedBy")
+  papersReviewed       QuestionPaper[]        @relation("PaperReviewedBy")
+  filesUploaded        StoredFile[]           @relation("FileUploadedBy")
+  passwordTokens       PasswordToken[]        @relation("PasswordTokenUser")
+  passwordTokensIssued PasswordToken[]        @relation("PasswordTokenCreatedBy")
+  proctorAssignments   AssessmentProctor[]    @relation("AssessmentProctorUser")
+  proctorsAssigned     AssessmentProctor[]    @relation("AssessmentProctorAssignedBy")
+  notificationsSent    ProctorNotification[]  @relation("ProctorNotificationSender")
+
+  @@index([role])
+  @@map("users")
+}
+
+/// Server-side session. The cookie holds a random token; only its SHA-256 hash is stored.
+model Session {
+  id               String   @id @default(cuid()) @db.VarChar(191)
+  tokenHash        String   @unique @db.VarChar(191)
+  userId           String   @db.VarChar(191)
+  /// Absolute end of the session (sign-in time + the role's maximum lifetime).
+  expiresAt        DateTime @db.DateTime(3)
+  /// Last request seen (updated at most once a minute); the role's idle timeout counts from here.
+  lastSeenAt       DateTime @default(now()) @db.DateTime(3)
+  ipAddress        String?  @db.VarChar(191)
+  userAgent        String?  @db.VarChar(512)
+  /// Legacy learner sessions only: the exam credential used to sign in (sessions opened with the
+  /// learner's own password have none). Deleting/revoking the credential ends the session.
+  examCredentialId String?  @db.VarChar(191)
+  createdAt        DateTime @default(now()) @db.DateTime(3)
+
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  examCredential ExamCredential? @relation(fields: [examCredentialId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([examCredentialId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+enum PasswordTokenPurpose {
+  /// A new staff account: the person sets their first password.
+  INVITE
+  /// An administrator-initiated reset: the old password no longer works.
+  RESET
+}
+
+/// One-time link for a staff member to set their own password. Only the token's SHA-256 hash is
+/// stored; the link is shown once to the administrator who created it. Used or expired tokens never work.
+model PasswordToken {
+  id          String               @id @default(cuid()) @db.VarChar(191)
+  userId      String               @db.VarChar(191)
+  tokenHash   String               @unique @db.VarChar(191)
+  purpose     PasswordTokenPurpose
+  expiresAt   DateTime             @db.DateTime(3)
+  usedAt      DateTime?            @db.DateTime(3)
+  createdById String?              @db.VarChar(191)
+  createdAt   DateTime             @default(now()) @db.DateTime(3)
+
+  user      User  @relation("PasswordTokenUser", fields: [userId], references: [id], onDelete: Cascade)
+  createdBy User? @relation("PasswordTokenCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@map("password_tokens")
+}
+
+model Course {
+  id          String   @id @default(cuid()) @db.VarChar(191)
+  code        String   @unique @db.VarChar(191)
+  name        String   @db.VarChar(255)
+  description String?  @db.Text
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now()) @db.DateTime(3)
+  updatedAt   DateTime @updatedAt @db.DateTime(3)
+
+  batches     Batch[]
+  assessments Assessment[]
+  questions   Question[]
+  papers      QuestionPaper[]
+
+  @@map("courses")
+}
+
+model Batch {
+  id        String    @id @default(cuid()) @db.VarChar(191)
+  /// Optional short code. The product identifies batches by name within a course.
+  code      String?   @unique @db.VarChar(191)
+  /// Unique within its course.
+  name      String    @db.VarChar(255)
+  courseId  String    @db.VarChar(191)
+  startDate DateTime? @db.DateTime(3)
+  endDate   DateTime? @db.DateTime(3)
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now()) @db.DateTime(3)
+  updatedAt DateTime  @updatedAt @db.DateTime(3)
+
+  course      Course        @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  members     BatchMember[]
+  assessments Assessment[]
+
+  @@unique([courseId, name])
+  @@index([courseId])
+  @@map("batches")
+}
+
+model BatchMember {
+  id        String   @id @default(cuid()) @db.VarChar(191)
+  batchId   String   @db.VarChar(191)
+  userId    String   @db.VarChar(191)
+  createdAt DateTime @default(now()) @db.DateTime(3)
+
+  batch Batch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([batchId, userId])
+  @@index([userId])
+  @@map("batch_members")
+}
+
+/// Append-only record of important actions. actorId is null for anonymous events (e.g. failed login).
+model AuditLog {
+  id         String   @id @default(cuid()) @db.VarChar(191)
+  actorId    String?  @db.VarChar(191)
+  action     String   @db.VarChar(191)
+  entityType String?  @db.VarChar(191)
+  entityId   String?  @db.VarChar(191)
+  metadata   Json?
+  ipAddress  String?  @db.VarChar(191)
+  createdAt  DateTime @default(now()) @db.DateTime(3)
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([actorId])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 — question bank and assessments
+// ---------------------------------------------------------------------------
+
+enum QuestionType {
+  MCQ_SINGLE
+  MCQ_MULTI
+  TRUE_FALSE
+  SHORT_ANSWER
+  LONG_ANSWER
+}
+
+enum Difficulty {
+  EASY
+  MEDIUM
+  HARD
+}
+
+enum AssessmentType {
+  OBJECTIVE
+  SUBJECTIVE
+  MIXED
+}
+
+enum AssessmentStatus {
+  DRAFT
+  SCHEDULED
+  ACTIVE
+  /// Live, but temporarily paused by an administrator: no answering or submitting, and running
+  /// attempts' timers are frozen until it is resumed (see pausedAt / AssessmentAttempt.pausedSeconds).
+  PAUSED
+  ENDED
+  EVALUATION
+  RESULT_READY
+  PUBLISHED
+  ARCHIVED
+}
+
+/// WINDOW: every attempt ends when the window closes. FULL_DURATION: anyone who starts inside the
+/// window gets the full duration, even past the end time.
+enum AssessmentTimingMode {
+  WINDOW
+  FULL_DURATION
+}
+
+/// What learners see once results are visible.
+enum ResultDetail {
+  SCORE
+  SCORE_AND_ANSWERS
+  FULL_FEEDBACK
+}
+
+/// The on-screen calculator offered to learners during the exam (when enabled).
+enum CalculatorType {
+  BASIC
+  SCIENTIFIC
+}
+
+/// What happens when a learner reaches the proctoring violation limit (focus monitoring included).
+enum FocusViolationAction {
+  /// No more answering or submitting; the attempt closes at its deadline with what was saved.
+  LOCK
+  /// The attempt is terminated (status TERMINATED), like an administrator termination.
+  TERMINATE
+  /// Recorded as a warning; the learner carries on.
+  WARN
+}
+
+/// What a proctoring event reports. Browser and camera events are violations; system events aren't.
+enum ProctoringEventType {
+  FOCUS_LOST
+  FULLSCREEN_EXIT
+  CLIPBOARD_COPY
+  CLIPBOARD_CUT
+  CLIPBOARD_PASTE
+  FACE_NOT_DETECTED
+  MULTIPLE_FACES
+  CAMERA_DISABLED
+  CAMERA_PERMISSION_REVOKED
+  PROCTORING_STARTED
+  PROCTORING_STOPPED
+  /// Proctoring evidence (phase 7): recorded for the timeline, never counted as violations.
+  CAMERA_CONNECTED
+  SCREEN_SHARE_STARTED
+  SCREEN_SHARE_STOPPED
+  SCREEN_SHARE_PERMISSION_DENIED
+}
+
+/// What a proctoring evidence snapshot shows.
+enum ProctoringEvidenceType {
+  CAMERA
+  SCREEN
+}
+
+enum ProctoringSeverity {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+/// The enforcement applied when an event reached the violation limit.
+enum ProctoringAction {
+  WARNING
+  LOCK
+  TERMINATE
+}
+
+enum ResultVisibility {
+  /// Learners see results only once the assessment is PUBLISHED.
+  ON_PUBLISH
+  /// Learners see their score right after submitting (objective assessments only).
+  IMMEDIATE
+}
+
+model Question {
+  id            String       @id @default(cuid()) @db.VarChar(191)
+  type          QuestionType
+  text          String       @db.Text
+  /// Model answer / marking guidance for subjective questions; explanation for objective ones.
+  guidance      String?      @db.Text
+  /// Default marks when added to an assessment (can be overridden per assessment).
+  marks         Decimal      @db.Decimal(7, 2)
+  /// Marks deducted for a wrong objective answer. Always 0 for subjective questions.
+  negativeMarks Decimal      @default(0) @db.Decimal(7, 2)
+  topic         String?      @db.VarChar(191)
+  difficulty    Difficulty   @default(MEDIUM)
+  /// Optional course tag for filtering the bank.
+  courseId      String?      @db.VarChar(191)
+  /// "Inactive" in the UI. Inactive questions stay in existing assessments but cannot be newly added.
+  isArchived    Boolean      @default(false)
+  /// Incremented on every content edit. Assessment snapshots record the version they copied.
+  version       Int          @default(1)
+  createdById   String       @db.VarChar(191)
+  updatedById   String?      @db.VarChar(191)
+  createdAt     DateTime     @default(now()) @db.DateTime(3)
+  updatedAt     DateTime     @updatedAt @db.DateTime(3)
+
+  course      Course?              @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  createdBy   User                 @relation("QuestionCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  options     QuestionOption[]
+  assessments AssessmentQuestion[]
+  paperItems  PaperQuestion[]
+
+  @@index([type])
+  @@index([courseId])
+  @@index([isArchived])
+  @@index([topic])
+  @@map("questions")
+}
+
+model QuestionOption {
+  id         String  @id @default(cuid()) @db.VarChar(191)
+  questionId String  @db.VarChar(191)
+  text       String  @db.Text
+  isCorrect  Boolean @default(false)
+  position   Int
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, position])
+  @@map("question_options")
+}
+
+model Assessment {
+  id                           String               @id @default(cuid()) @db.VarChar(191)
+  name                         String               @db.VarChar(255)
+  description                  String?              @db.Text
+  /// Shown to learners before they start.
+  instructions                 String?              @db.Text
+  courseId                     String               @db.VarChar(191)
+  /// The exact approved question paper (version) this assessment delivers.
+  paperId                      String?              @db.VarChar(191)
+  /// The batch that takes the assessment; its learners are the eligible candidates.
+  batchId                      String?              @db.VarChar(191)
+  type                         AssessmentType
+  status                       AssessmentStatus     @default(DRAFT)
+  durationMinutes              Int
+  startAt                      DateTime             @db.DateTime(3)
+  endAt                        DateTime             @db.DateTime(3)
+  maxAttempts                  Int                  @default(1)
+  passingMarks                 Decimal              @db.Decimal(7, 2)
+  resultVisibility             ResultVisibility     @default(ON_PUBLISH)
+  resultDetail                 ResultDetail         @default(SCORE)
+  /// Proctoring (off by default): the master switch for every proctoring control — focus monitoring,
+  /// fullscreen, clipboard and camera — whose one violation policy is focusMaxViolations /
+  /// focusViolationAction. Nothing is monitored while it is off; saved controls are kept.
+  proctoringEnabled            Boolean              @default(false)
+  timingMode                   AssessmentTimingMode @default(WINDOW)
+  randomizeQuestions           Boolean              @default(false)
+  randomizeOptions             Boolean              @default(false)
+  allowResume                  Boolean              @default(true)
+  showQuestionPalette          Boolean              @default(true)
+  allowMarkForReview           Boolean              @default(true)
+  /// Apply the negative marks defined on the paper's objective questions.
+  negativeMarking              Boolean              @default(true)
+  /// Learner tool: an on-screen calculator during the exam (state stays in the learner's browser).
+  calculatorEnabled            Boolean              @default(false)
+  calculatorType               CalculatorType       @default(BASIC)
+  /// Learner tool: the browser's own spell check in written-answer fields (never auto-correct).
+  spellCheckEnabled            Boolean              @default(false)
+  /// Focus monitoring: count each time a learner leaves the exam tab/window (browser-based, not proctoring).
+  focusMonitoringEnabled       Boolean              @default(false)
+  focusMaxViolations           Int                  @default(3)
+  focusViolationAction         FocusViolationAction @default(TERMINATE)
+  /// Camera detections (face, multiple faces, face missing) apply only while cameraRequired is on.
+  fullscreenEnabled            Boolean              @default(false)
+  clipboardMonitoringEnabled   Boolean              @default(false)
+  cameraRequired               Boolean              @default(false)
+  faceDetectionEnabled         Boolean              @default(false)
+  multipleFaceDetectionEnabled Boolean              @default(false)
+  faceMissingDetectionEnabled  Boolean              @default(false)
+  /// Proctoring evidence (phase 7): periodic camera snapshots (only while cameraRequired is on). Off by default.
+  cameraSnapshotsEnabled       Boolean              @default(false)
+  /// Proctoring evidence (phase 7): the learner shares their screen; periodic screen snapshots. Off by default.
+  screenMonitoringEnabled      Boolean              @default(false)
+  /// Batch-wide time extensions granted so far (seconds): every attempt started later inherits this total,
+  /// so a batch extension also covers learners who hadn't started yet. Attempts running at the time get
+  /// their own grant (attempt_time_extensions). 0 — no batch extension.
+  batchExtensionSeconds        Int                  @default(0)
+  createdById                  String               @db.VarChar(191)
+  scheduledAt                  DateTime?            @db.DateTime(3)
+  /// When the current pause began (set only while status is PAUSED).
+  pausedAt                     DateTime?            @db.DateTime(3)
+  publishedAt                  DateTime?            @db.DateTime(3)
+  archivedAt                   DateTime?            @db.DateTime(3)
+  createdAt                    DateTime             @default(now()) @db.DateTime(3)
+  updatedAt                    DateTime             @updatedAt @db.DateTime(3)
+
+  course                Course                           @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  createdBy             User                             @relation("AssessmentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  paper                 QuestionPaper?                   @relation(fields: [paperId], references: [id], onDelete: Restrict)
+  batch                 Batch?                           @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  questions             AssessmentQuestion[]
+  candidates            AssessmentCandidate[]
+  proctors              AssessmentProctor[]
+  proctoringEvidence    ProctoringEvidence[]
+  proctorNotifications  ProctorNotification[]
+  attempts              AssessmentAttempt[]
+  communicationSettings AssessmentCommunicationSetting[]
+  communicationLogs     CommunicationLog[]
+
+  @@index([status])
+  @@index([paperId])
+  @@index([batchId])
+  @@index([courseId])
+  @@index([startAt])
+  @@map("assessments")
+}
+
+/// A question placed in an assessment. `snapshot` freezes the question content when the
+/// assessment is scheduled, so later edits in the bank never change a live or past assessment.
+model AssessmentQuestion {
+  id              String   @id @default(cuid()) @db.VarChar(191)
+  assessmentId    String   @db.VarChar(191)
+  questionId      String   @db.VarChar(191)
+  position        Int
+  marks           Decimal  @db.Decimal(7, 2)
+  negativeMarks   Decimal  @default(0) @db.Decimal(7, 2)
+  /// Frozen question content (type, text, options, guidance) copied when the question is added.
+  /// Bank edits never change it; an admin can explicitly pull a newer version while the assessment is a draft.
+  snapshot        Json
+  /// Question.version the snapshot was taken from.
+  questionVersion Int      @default(1)
+  /// Set when the question came from the assessment's question paper: its section/case there.
+  paperQuestionId String?  @db.VarChar(191)
+  createdAt       DateTime @default(now()) @db.DateTime(3)
+
+  assessment    Assessment        @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  question      Question          @relation(fields: [questionId], references: [id], onDelete: Restrict)
+  paperQuestion PaperQuestion?    @relation(fields: [paperQuestionId], references: [id], onDelete: Restrict)
+  responses     AttemptResponse[]
+
+  @@unique([assessmentId, questionId])
+  /// Target of AttemptResponse's composite key, so a response can only reference a question of its own assessment.
+  @@unique([id, assessmentId])
+  @@index([assessmentId, position])
+  @@map("assessment_questions")
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 2 — candidates, exam credentials and examiner assignment
+// ---------------------------------------------------------------------------
+
+/// A learner assigned to sit an assessment. The optional examiner assignment lives here, so it is
+/// always specific to one assessment: marking Rahul in Assessment A gives no access to Assessment B.
+model AssessmentCandidate {
+  id                 String    @id @default(cuid()) @db.VarChar(191)
+  assessmentId       String    @db.VarChar(191)
+  learnerId          String    @db.VarChar(191)
+  /// The examiner who evaluates this candidate's submission for this assessment.
+  examinerId         String?   @db.VarChar(191)
+  examinerAssignedAt DateTime? @db.DateTime(3)
+  createdAt          DateTime  @default(now()) @db.DateTime(3)
+
+  assessment  Assessment          @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  learner     User                @relation("CandidateLearner", fields: [learnerId], references: [id], onDelete: Cascade)
+  examiner    User?               @relation("CandidateExaminer", fields: [examinerId], references: [id], onDelete: SetNull)
+  credentials ExamCredential[]
+  attempts    AssessmentAttempt[]
+
+  @@unique([assessmentId, learnerId])
+  @@index([learnerId])
+  @@index([assessmentId, examinerId])
+  @@map("assessment_candidates")
+}
+
+/// A proctor (staff role REVIEWER, shown as "Proctor") assigned to monitor an assessment. A proctor
+/// may only access the assessments they are assigned to (see assertCanProctor); one assessment
+/// can have several proctors. Created and removed by an administrator, audited.
+model AssessmentProctor {
+  id           String   @id @default(cuid()) @db.VarChar(191)
+  assessmentId String   @db.VarChar(191)
+  proctorId    String   @db.VarChar(191)
+  assignedById String   @db.VarChar(191)
+  createdAt    DateTime @default(now()) @db.DateTime(3)
+
+  assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  proctor    User       @relation("AssessmentProctorUser", fields: [proctorId], references: [id], onDelete: Cascade)
+  assignedBy User       @relation("AssessmentProctorAssignedBy", fields: [assignedById], references: [id], onDelete: Restrict)
+
+  @@unique([assessmentId, proctorId])
+  @@index([proctorId])
+  @@map("assessment_proctors")
+}
+
+enum ExamCredentialStatus {
+  ACTIVE
+  /// Revoked by an administrator (or replaced by a newly issued credential).
+  REVOKED
+}
+
+/// Temporary, assessment-specific exam password for one candidate. Only a bcrypt hash is stored;
+/// the plain code is shown once when issued. Expiry is derived from validUntil, not a status.
+model ExamCredential {
+  id          String               @id @default(cuid()) @db.VarChar(191)
+  candidateId String               @db.VarChar(191)
+  codeHash    String               @db.VarChar(191)
+  status      ExamCredentialStatus @default(ACTIVE)
+  validFrom   DateTime             @db.DateTime(3)
+  validUntil  DateTime             @db.DateTime(3)
+  issuedById  String               @db.VarChar(191)
+  revokedAt   DateTime?            @db.DateTime(3)
+  revokedById String?              @db.VarChar(191)
+  lastUsedAt  DateTime?            @db.DateTime(3)
+  createdAt   DateTime             @default(now()) @db.DateTime(3)
+
+  candidate AssessmentCandidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  issuedBy  User                @relation("CredentialIssuedBy", fields: [issuedById], references: [id], onDelete: Restrict)
+  revokedBy User?               @relation("CredentialRevokedBy", fields: [revokedById], references: [id], onDelete: SetNull)
+  sessions  Session[]
+  attempts  AssessmentAttempt[]
+
+  @@index([candidateId, status])
+  @@map("exam_credentials")
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 4 — question papers, sections and review
+// ---------------------------------------------------------------------------
+
+/// DRAFT (editable) → IN_REVIEW (locked) → APPROVED (immutable). A rejection returns the paper to
+/// DRAFT with the reviewer's note. Only APPROVED papers may be used by assessments.
+enum QuestionPaperStatus {
+  DRAFT
+  IN_REVIEW
+  APPROVED
+}
+
+/// How many of a section's top-level items a learner attempts. N-rules use PaperSection.attemptCount.
+enum SectionAttemptRule {
+  ALL
+  ANY_N
+  EXACTLY_N
+  UP_TO_N
+  BEST_N
+}
+
+/// Container items: shared context (a case or passage) followed by sub-questions.
+enum QuestionGroupType {
+  CASE_STUDY
+  COMPREHENSION
+}
+
+/// The primary academic object. Approved papers never change: edits after approval go into a new
+/// version (basedOnId → the approved paper, version + 1).
+model QuestionPaper {
+  id              String              @id @default(cuid()) @db.VarChar(191)
+  name            String              @db.VarChar(255)
+  description     String?             @db.Text
+  /// Shown to learners before they start.
+  instructions    String?             @db.Text
+  courseId        String              @db.VarChar(191)
+  subject         String?             @db.VarChar(191)
+  /// Suggested assessment duration; the assessment sets the real one.
+  durationMinutes Int?
+  status          QuestionPaperStatus @default(DRAFT)
+  version         Int                 @default(1)
+  basedOnId       String?             @db.VarChar(191)
+  sourceFileName  String?             @db.VarChar(255)
+  createdById     String              @db.VarChar(191)
+  updatedById     String?             @db.VarChar(191)
+  submittedAt     DateTime?           @db.DateTime(3)
+  reviewedById    String?             @db.VarChar(191)
+  reviewedAt      DateTime?           @db.DateTime(3)
+  /// Reviewer's note: the reason on rejection, optional comment on approval.
+  reviewNote      String?             @db.Text
+  approvedAt      DateTime?           @db.DateTime(3)
+  createdAt       DateTime            @default(now()) @db.DateTime(3)
+  updatedAt       DateTime            @updatedAt @db.DateTime(3)
+
+  course      Course          @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  createdBy   User            @relation("PaperCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  reviewedBy  User?           @relation("PaperReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+  basedOn     QuestionPaper?  @relation("PaperRevisions", fields: [basedOnId], references: [id], onDelete: SetNull)
+  revisions   QuestionPaper[] @relation("PaperRevisions")
+  sections    PaperSection[]
+  items       PaperQuestion[]
+  assessments Assessment[]
+
+  @@index([status])
+  @@index([courseId])
+  @@index([basedOnId])
+  @@map("question_papers")
+}
+
+model PaperSection {
+  id           String             @id @default(cuid()) @db.VarChar(191)
+  paperId      String             @db.VarChar(191)
+  title        String             @db.VarChar(255)
+  instructions String?            @db.Text
+  /// 1-based display order within the paper.
+  position     Int
+  /// false = the learner may skip the whole section.
+  isRequired   Boolean            @default(true)
+  attemptRule  SectionAttemptRule @default(ALL)
+  /// N for ANY_N / EXACTLY_N / UP_TO_N / BEST_N; null for ALL.
+  attemptCount Int?
+  createdAt    DateTime           @default(now()) @db.DateTime(3)
+  updatedAt    DateTime           @updatedAt @db.DateTime(3)
+
+  paper QuestionPaper   @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  items PaperQuestion[]
+
+  @@index([paperId, position])
+  @@map("paper_sections")
+}
+
+/// An ordered item in a section: either a question (questionId + frozen snapshot of the bank
+/// question, same shape as AssessmentQuestion.snapshot) or a group (groupType, no questionId) whose
+/// children are questions. One level of nesting only.
+model PaperQuestion {
+  id               String             @id @default(cuid()) @db.VarChar(191)
+  paperId          String             @db.VarChar(191)
+  sectionId        String             @db.VarChar(191)
+  parentId         String?            @db.VarChar(191)
+  /// 1-based order among siblings (same section and parent).
+  position         Int
+  questionId       String?            @db.VarChar(191)
+  groupType        QuestionGroupType?
+  /// Marks for this question in this paper; null for groups (their marks are the children's sum).
+  marks            Decimal?           @db.Decimal(7, 2)
+  negativeMarks    Decimal            @default(0) @db.Decimal(7, 2)
+  /// Questions: QuestionSnapshot. Groups: { kind: "group", groupType, text, passage }.
+  snapshot         Json
+  /// Question.version the snapshot was taken from.
+  questionVersion  Int?
+  /// How the learner answers a written question: text, a file, or both (objective questions: TEXT, unused).
+  responseType     ResponseType       @default(TEXT)
+  /// Lower-case extensions a learner may upload (file responses), e.g. ["pdf","docx"].
+  /// PostgreSQL String[] → JSON array of strings. No database default: every writer supplies [].
+  allowedFileTypes Json
+  maxFileSizeMb    Int                @default(20)
+  maxFiles         Int                @default(1)
+  /// Whether an uploaded file is required before the learner can submit.
+  fileRequired     Boolean            @default(false)
+  createdAt        DateTime           @default(now()) @db.DateTime(3)
+
+  paper               QuestionPaper           @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  section             PaperSection            @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  parent              PaperQuestion?          @relation("PaperQuestionChildren", fields: [parentId], references: [id], onDelete: Cascade)
+  children            PaperQuestion[]         @relation("PaperQuestionChildren")
+  question            Question?               @relation(fields: [questionId], references: [id], onDelete: Restrict)
+  assessmentQuestions AssessmentQuestion[]
+  materials           PaperQuestionMaterial[]
+
+  /// A question appears at most once per paper.
+  @@unique([paperId, questionId])
+  @@index([sectionId, parentId, position])
+  @@index([questionId])
+  @@map("paper_questions")
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 7 — learner attempts and responses
+// ---------------------------------------------------------------------------
+
+/// IN_PROGRESS → SUBMITTED (learner submits) or AUTO_SUBMITTED (deadline reached; saved answers kept),
+/// or TERMINATED (ended by an administrator; saved answers kept, never treated as a submission).
+enum AttemptStatus {
+  IN_PROGRESS
+  SUBMITTED
+  AUTO_SUBMITTED
+  TERMINATED
+}
+
+/// Manual evaluation of an attempt's written answers. COMPLETED (finalized) locks the marks.
+/// Attempts without written answers are COMPLETED as soon as they are submitted.
+enum EvaluationStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+}
+
+/// One sitting of an assessment by a candidate. Never deleted: it is the record of who took the
+/// exam, when, and what they answered.
+model AssessmentAttempt {
+  id                      String           @id @default(cuid()) @db.VarChar(191)
+  assessmentId            String           @db.VarChar(191)
+  learnerId               String           @db.VarChar(191)
+  candidateId             String           @db.VarChar(191)
+  /// 1-based; the unique (candidate, number) pair makes concurrent starts safe.
+  attemptNumber           Int
+  status                  AttemptStatus    @default(IN_PROGRESS)
+  startedAt               DateTime         @db.DateTime(3)
+  /// When the attempt ends: start + duration, capped at the window end in WINDOW timing mode.
+  /// Moved later by each administrator pause the attempt sat through (see pausedSeconds).
+  deadlineAt              DateTime         @db.DateTime(3)
+  /// Total time this attempt spent in administrator pauses; it isn't counted against the learner.
+  pausedSeconds           Int              @default(0)
+  /// Total extra time granted by administrators (sum of `extensions`); added to the deadline and,
+  /// as an explicit override, allowed to run past the assessment window.
+  extensionSeconds        Int              @default(0)
+  /// Focus monitoring: the server's count of times the learner left the exam (never the browser's).
+  focusViolations         Int              @default(0)
+  /// The last focus-loss incident counted, so a repeated report of the same incident counts once.
+  focusLastIncidentId     String?          @db.VarChar(191)
+  /// Set when the focus-violation limit locked the attempt: no answering or submitting from then on.
+  lockedAt                DateTime?        @db.DateTime(3)
+  lastActivityAt          DateTime         @db.DateTime(3)
+  /// Set for SUBMITTED (when the learner submitted) and AUTO_SUBMITTED (the deadline).
+  submittedAt             DateTime?        @db.DateTime(3)
+  /// The exam session that started the attempt (used when resuming in a new session is not allowed).
+  startedSessionId        String?          @db.VarChar(191)
+  examCredentialId        String?          @db.VarChar(191)
+  /// Meaningful once the attempt is submitted.
+  evaluationStatus        EvaluationStatus @default(PENDING)
+  evaluationFinalizedAt   DateTime?        @db.DateTime(3)
+  evaluationFinalizedById String?          @db.VarChar(191)
+  /// Set when an administrator terminated the attempt (status TERMINATED): when, who and why.
+  /// The reason is for staff only; learners are never shown it.
+  terminatedAt            DateTime?        @db.DateTime(3)
+  terminatedById          String?          @db.VarChar(191)
+  terminationReason       String?          @db.Text
+  createdAt               DateTime         @default(now()) @db.DateTime(3)
+  updatedAt               DateTime         @updatedAt @db.DateTime(3)
+
+  assessment            Assessment             @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  evaluationFinalizedBy User?                  @relation("AttemptEvaluationFinalizedBy", fields: [evaluationFinalizedById], references: [id], onDelete: SetNull)
+  terminatedBy          User?                  @relation("AttemptTerminatedBy", fields: [terminatedById], references: [id], onDelete: SetNull)
+  extensions            AttemptTimeExtension[]
+  proctoringEvents      ProctoringEvent[]
+  proctoringEvidence    ProctoringEvidence[]
+  proctorNotifications  ProctorNotification[]
+  learner               User                   @relation(fields: [learnerId], references: [id], onDelete: Restrict)
+  candidate             AssessmentCandidate    @relation(fields: [candidateId], references: [id], onDelete: Restrict)
+  examCredential        ExamCredential?        @relation(fields: [examCredentialId], references: [id], onDelete: SetNull)
+  responses             AttemptResponse[]
+
+  @@unique([candidateId, attemptNumber])
+  /// Target of AttemptResponse's composite key.
+  @@unique([id, assessmentId])
+  @@index([assessmentId, status])
+  @@index([learnerId])
+  @@map("assessment_attempts")
+}
+
+/// One administrator-approved time extension of one attempt. Never updated or deleted: the history
+/// of every grant (the attempt's extensionSeconds is their running total).
+model AttemptTimeExtension {
+  id              String   @id @default(cuid()) @db.VarChar(191)
+  attemptId       String   @db.VarChar(191)
+  minutes         Int
+  reason          String   @db.Text
+  grantedById     String?  @db.VarChar(191)
+  /// The attempt's effective end just before and after this grant.
+  previousEndAt   DateTime @db.DateTime(3)
+  newEndAt        DateTime @db.DateTime(3)
+  /// Shared by the grants of one bulk extension (selected learners / the whole batch).
+  bulkOperationId String?  @db.VarChar(191)
+  createdAt       DateTime @default(now()) @db.DateTime(3)
+
+  attempt   AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  grantedBy User?             @relation("ExtensionGrantedBy", fields: [grantedById], references: [id], onDelete: SetNull)
+
+  @@index([attemptId])
+  @@map("attempt_time_extensions")
+}
+
+/// A learner's saved answer to one question of an attempt. Not scored here.
+model AttemptResponse {
+  id                   String    @id @default(cuid()) @db.VarChar(191)
+  attemptId            String    @db.VarChar(191)
+  assessmentId         String    @db.VarChar(191)
+  assessmentQuestionId String    @db.VarChar(191)
+  /// Objective questions: ids of the chosen options from the question snapshot.
+  /// PostgreSQL String[] → JSON array of strings. No database default: every writer supplies [].
+  selectedOptionIds    Json
+  /// Subjective questions: the written answer.
+  textAnswer           String?   @db.MediumText
+  markedForReview      Boolean   @default(false)
+  /// Highest client sequence applied; older (out-of-order) autosaves are ignored.
+  clientSeq            Int       @default(0)
+  /// Examiner-awarded marks for a written answer (objective answers are scored from the snapshot).
+  awardedMarks         Decimal?  @db.Decimal(7, 2)
+  examinerComment      String?   @db.Text
+  evaluatedById        String?   @db.VarChar(191)
+  evaluatedAt          DateTime? @db.DateTime(3)
+  createdAt            DateTime  @default(now()) @db.DateTime(3)
+  updatedAt            DateTime  @updatedAt @db.DateTime(3)
+
+  attempt            AssessmentAttempt  @relation(fields: [attemptId, assessmentId], references: [id, assessmentId], onDelete: Cascade)
+  evaluatedBy        User?              @relation("ResponseEvaluatedBy", fields: [evaluatedById], references: [id], onDelete: SetNull)
+  attachments        AnswerAttachment[]
+  assessmentQuestion AssessmentQuestion @relation(fields: [assessmentQuestionId, assessmentId], references: [id, assessmentId], onDelete: Restrict)
+
+  @@unique([attemptId, assessmentQuestionId])
+  @@index([assessmentQuestionId])
+  @@map("attempt_responses")
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 9 — files (supporting materials, learner answer uploads) and communication
+// ---------------------------------------------------------------------------
+
+enum ResponseType {
+  TEXT
+  FILE
+  TEXT_FILE
+}
+
+enum StoredFilePurpose {
+  /// Supporting material an admin attaches to a question.
+  MATERIAL
+  /// A learner's uploaded answer.
+  ANSWER
+}
+
+/// Result of the malware scan at upload. NOT_SCANNED: no scanner is configured (never reported as clean).
+enum FileScanStatus {
+  NOT_SCANNED
+  CLEAN
+}
+
+/// Metadata of a stored file. The bytes live in the storage provider under `storageKey`.
+model StoredFile {
+  id            String            @id @default(cuid()) @db.VarChar(191)
+  /// Opaque key generated by the server (never a client-supplied path).
+  storageKey    String            @unique @db.VarChar(255)
+  storageDriver String            @db.VarChar(191)
+  /// Original file name (sanitised), shown to users.
+  fileName      String            @db.VarChar(255)
+  /// Lower-case extension without the dot.
+  extension     String            @db.VarChar(191)
+  /// MIME type decided by the server from the extension and the file's content.
+  mimeType      String            @db.VarChar(191)
+  sizeBytes     Int
+  sha256        String            @db.VarChar(191)
+  purpose       StoredFilePurpose
+  /// Infected uploads are rejected, so a stored file is either CLEAN or NOT_SCANNED.
+  scanStatus    FileScanStatus    @default(NOT_SCANNED)
+  /// Name of the scanner that checked the file (null when not scanned).
+  scannedBy     String?           @db.VarChar(191)
+  uploadedById  String            @db.VarChar(191)
+  createdAt     DateTime          @default(now()) @db.DateTime(3)
+
+  uploadedBy        User                    @relation("FileUploadedBy", fields: [uploadedById], references: [id], onDelete: Restrict)
+  materials         PaperQuestionMaterial[]
+  answerAttachments AnswerAttachment[]
+
+  @@index([uploadedById])
+  @@map("stored_files")
+}
+
+/// A supporting material shown with a question of a question paper (and the assessments using it).
+model PaperQuestionMaterial {
+  id              String   @id @default(cuid()) @db.VarChar(191)
+  paperQuestionId String   @db.VarChar(191)
+  fileId          String   @db.VarChar(191)
+  description     String?  @db.Text
+  position        Int
+  createdAt       DateTime @default(now()) @db.DateTime(3)
+
+  paperQuestion PaperQuestion @relation(fields: [paperQuestionId], references: [id], onDelete: Cascade)
+  file          StoredFile    @relation(fields: [fileId], references: [id], onDelete: Restrict)
+
+  @@index([paperQuestionId, position])
+  @@index([fileId])
+  @@map("paper_question_materials")
+}
+
+/// A file a learner uploaded as (part of) their answer to one question of one attempt.
+model AnswerAttachment {
+  id         String   @id @default(cuid()) @db.VarChar(191)
+  responseId String   @db.VarChar(191)
+  fileId     String   @unique @db.VarChar(191)
+  createdAt  DateTime @default(now()) @db.DateTime(3)
+
+  response AttemptResponse @relation(fields: [responseId], references: [id], onDelete: Cascade)
+  file     StoredFile      @relation(fields: [fileId], references: [id], onDelete: Restrict)
+
+  @@index([responseId])
+  @@map("answer_attachments")
+}
+
+enum CommunicationType {
+  ASSESSMENT
+  REMINDER
+  ASSESSMENT_UPDATE
+  RESULTS
+}
+
+enum TemplateStatus {
+  ACTIVE
+  DRAFT
+  DISABLED
+}
+
+/// The moments an assessment can communicate with its learners.
+enum CommunicationEvent {
+  ASSIGNMENT
+  REMINDER
+  STARTING_SOON
+  RESCHEDULED
+  CANCELLED
+  RESULT_PUBLISHED
+}
+
+enum ReminderTiming {
+  H24
+  H12
+  H2
+  CUSTOM
+}
+
+/// What happened to one email. NOT_DELIVERED: recorded, but no email service is configured to deliver it.
+/// PENDING: queued in the outbox (or waiting for a retry); SENDING: claimed by a delivery worker.
+enum DeliveryStatus {
+  SENT
+  FAILED
+  NOT_DELIVERED
+  PENDING
+  SENDING
+}
+
+/// Organisation-wide email template.
+model CommunicationTemplate {
+  id          String            @id @default(cuid()) @db.VarChar(191)
+  name        String            @unique @db.VarChar(255)
+  type        CommunicationType
+  /// When the template is meant to be used (descriptive, e.g. "On assessment publish").
+  trigger     String            @db.VarChar(255)
+  subject     String            @db.VarChar(255)
+  /// Lightweight markup (**bold**, _italic_, "- " bullets, [text](url)) with {{variables}}.
+  body        String            @db.MediumText
+  status      TemplateStatus    @default(DRAFT)
+  fromName    String            @db.VarChar(255)
+  fromEmail   String            @db.VarChar(254)
+  replyTo     String?           @db.VarChar(254)
+  createdById String            @db.VarChar(191)
+  updatedById String?           @db.VarChar(191)
+  createdAt   DateTime          @default(now()) @db.DateTime(3)
+  updatedAt   DateTime          @updatedAt @db.DateTime(3)
+
+  settings AssessmentCommunicationSetting[]
+  logs     CommunicationLog[]
+
+  @@index([status])
+  @@map("communication_templates")
+}
+
+/// One communication of one assessment: on/off, which template, an assessment-only override, timing.
+model AssessmentCommunicationSetting {
+  id              String             @id @default(cuid()) @db.VarChar(191)
+  assessmentId    String             @db.VarChar(191)
+  event           CommunicationEvent
+  enabled         Boolean            @default(false)
+  templateId      String?            @db.VarChar(191)
+  overrideSubject String?            @db.VarChar(255)
+  overrideBody    String?            @db.MediumText
+  /// Reminders only.
+  reminderTiming  ReminderTiming?
+  reminderAt      DateTime?          @db.DateTime(3)
+  updatedAt       DateTime           @updatedAt @db.DateTime(3)
+
+  assessment Assessment             @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  template   CommunicationTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+
+  @@unique([assessmentId, event])
+  @@index([templateId])
+  @@map("assessment_communication_settings")
+}
+
+/// Every email the application produced — the outbox. A request records the rendered email as
+/// PENDING and returns; the delivery worker sends it and records what the provider reported,
+/// retrying failures with backoff until MAX attempts.
+model CommunicationLog {
+  id                String              @id @default(cuid()) @db.VarChar(191)
+  assessmentId      String?             @db.VarChar(191)
+  event             CommunicationEvent?
+  templateId        String?             @db.VarChar(191)
+  recipientUserId   String?             @db.VarChar(191)
+  recipientEmail    String              @db.VarChar(254)
+  subject           String              @db.VarChar(512)
+  status            DeliveryStatus
+  /// Name of the email provider that handled it (e.g. "outbox", "test"); null until a worker picks it up.
+  provider          String?             @db.VarChar(191)
+  providerMessageId String?             @db.VarChar(191)
+  error             String?             @db.Text
+  /// The rendered email, kept for delivery (and retries).
+  fromName          String?             @db.VarChar(255)
+  fromEmail         String?             @db.VarChar(254)
+  replyTo           String?             @db.VarChar(254)
+  textBody          String?             @db.MediumText
+  htmlBody          String?             @db.MediumText
+  /// Delivery attempts so far.
+  attempts          Int                 @default(0)
+  /// When the email may be (re)tried; PENDING rows wait until then.
+  nextAttemptAt     DateTime?           @db.DateTime(3)
+  /// SENDING rows belong to a worker until then; afterwards another worker may take them over.
+  lockedUntil       DateTime?           @db.DateTime(3)
+  lastAttemptAt     DateTime?           @db.DateTime(3)
+  deliveredAt       DateTime?           @db.DateTime(3)
+  /// Idempotency key for automatic emails that must go out once (e.g. "RESULT_PUBLISHED:<attemptId>");
+  /// a second email with the same key is never recorded. Null for emails without one.
+  dedupeKey         String?             @unique @db.VarChar(191)
+  createdAt         DateTime            @default(now()) @db.DateTime(3)
+
+  assessment Assessment?            @relation(fields: [assessmentId], references: [id], onDelete: SetNull)
+  template   CommunicationTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+
+  @@index([assessmentId])
+  @@index([createdAt])
+  @@index([status, nextAttemptAt])
+  @@map("communication_logs")
+}
+
+/// One proctoring event of an attempt — append-only: recorded by the server, never edited.
+model ProctoringEvent {
+  id              String              @id @default(cuid()) @db.VarChar(191)
+  attemptId       String              @db.VarChar(191)
+  eventType       ProctoringEventType
+  severity        ProctoringSeverity
+  /// When it happened, by the server's clock (never the browser's).
+  timestamp       DateTime            @db.DateTime(3)
+  /// How long it lasted, as reported by the browser (e.g. time away from the exam), if known.
+  durationMs      Int?
+  /// The attempt's violation count after this event (server-calculated); null for non-violations.
+  violationNumber Int?
+  actionTaken     ProctoringAction?
+  /// Small, non-sensitive details (never camera frames, audio, video or biometric data).
+  metadata        Json?
+  createdAt       DateTime            @default(now()) @db.DateTime(3)
+
+  attempt AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+
+  @@unique([attemptId, violationNumber])
+  @@index([attemptId, timestamp])
+  @@map("proctoring_events")
+}
+
+/// A proctoring evidence snapshot (phase 7): metadata only — the JPEG itself is in private storage
+/// under `storagePath`, never in the database. Deleting an attempt or assessment with evidence is
+/// refused (Restrict), so stored images are never orphaned: a retention job must delete the stored
+/// object first, then this row.
+model ProctoringEvidence {
+  id             String                 @id @default(cuid()) @db.VarChar(191)
+  assessmentId   String                 @db.VarChar(191)
+  attemptId      String                 @db.VarChar(191)
+  type           ProctoringEvidenceType
+  /// Opaque, server-generated key within the evidence storage (driver below).
+  storagePath    String                 @unique @db.VarChar(255)
+  storageDriver  String                 @db.VarChar(191)
+  mimeType       String                 @db.VarChar(191)
+  fileSize       Int?
+  /// When the server received it (the browser's clock is never trusted).
+  capturedAt     DateTime               @db.DateTime(3)
+  /// A proctoring event this snapshot relates to, if any.
+  relatedEventId String?                @db.VarChar(191)
+  createdAt      DateTime               @default(now()) @db.DateTime(3)
+
+  assessment Assessment        @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  attempt    AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+
+  @@index([attemptId, capturedAt])
+  @@index([assessmentId, capturedAt])
+  @@index([type, capturedAt])
+  @@map("proctoring_evidence")
+}
+
+/// A one-way message from a proctor or administrator to the learner of a running attempt (phase 8).
+/// Informational only: it never affects scoring, violations, timing, answers or submission.
+model ProctorNotification {
+  id           String    @id @default(cuid()) @db.VarChar(191)
+  assessmentId String    @db.VarChar(191)
+  attemptId    String    @db.VarChar(191)
+  senderUserId String    @db.VarChar(191)
+  /// 3–300 characters, trimmed (validated on the server).
+  message      String    @db.Text
+  createdAt    DateTime  @default(now()) @db.DateTime(3)
+  /// When the learner acknowledged it ("Got it"); null while unread.
+  readAt       DateTime? @db.DateTime(3)
+
+  assessment Assessment        @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  attempt    AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  sender     User              @relation("ProctorNotificationSender", fields: [senderUserId], references: [id], onDelete: Restrict)
+
+  @@index([attemptId, createdAt])
+  @@index([assessmentId, createdAt])
+  @@index([senderUserId, createdAt])
+  @@map("proctor_notifications")
+}
+
+// ---------------------------------------------------------------------------
+// Background jobs (Task 3.3, ADR-007)
+// ---------------------------------------------------------------------------
+
+/// Where a background job is in its life.
+/// PENDING: waiting for its run time (new, or waiting for a retry). RUNNING: claimed by a worker that
+/// holds a lease. SUCCEEDED: done. DEAD: given up (attempts used up, or an error that can't be retried);
+/// kept for inspection and never run again automatically.
+enum JobStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  DEAD
+}
+
+/// A durable background job (ADR-007): recorded in the same transaction as the change that needs it,
+/// then claimed and run by a worker. Standalone: no foreign keys, so a job never blocks deleting
+/// what it refers to (its handler must cope with the target being gone). Email delivery is not a
+/// job — communication_logs stays the email outbox.
+model Job {
+  id             String    @id @default(cuid()) @db.VarChar(191)
+  /// What to run, e.g. "assessment.deadline_sweep": a short identifier the application maps to a
+  /// handler. A string, not an enum, so adding a job type needs no migration on either database.
+  type           String    @db.VarChar(191)
+  /// The handler's input, kept minimal: identifiers only — never personal data, credentials or file
+  /// contents. Null when the type needs none. No database default (MySQL JSON columns have none).
+  payload        Json?
+  status         JobStatus @default(PENDING)
+  /// Earliest time the job may run (a retry moves it later).
+  runAt          DateTime  @default(now()) @db.DateTime(3)
+  /// Claims so far, counted when claimed (so a worker that died mid-run still uses one up).
+  attempts       Int       @default(0)
+  /// Set when the job is recorded, from its type's retry policy; no database default.
+  maxAttempts    Int
+  /// The worker instance holding the lease while RUNNING; null otherwise.
+  leaseOwner     String?   @db.VarChar(191)
+  /// A RUNNING job belongs to leaseOwner until then; afterwards another worker may take it over.
+  leaseExpiresAt DateTime? @db.DateTime(3)
+  /// The most recent failure, shortened by the application (never secrets or personal data).
+  lastError      String?   @db.Text
+  /// Idempotency key: a second job with the same key is never recorded. Null for jobs without one.
+  /// Case-sensitive, as on PostgreSQL: the column is utf8mb4_0900_bin, set in the migration because
+  /// Prisma's schema language can't state a column collation (SCHEMA_MAPPING.md, Jobs table).
+  dedupeKey      String?   @unique @db.VarChar(191)
+  createdAt      DateTime  @default(now()) @db.DateTime(3)
+  updatedAt      DateTime  @updatedAt @db.DateTime(3)
+  /// When the latest attempt started.
+  startedAt      DateTime? @db.DateTime(3)
+  /// When the job reached SUCCEEDED or DEAD.
+  completedAt    DateTime? @db.DateTime(3)
+
+  /// Polling and scheduled execution: PENDING jobs whose runAt has passed, oldest first.
+  @@index([status, runAt])
+  /// Lease recovery: RUNNING jobs whose lease has expired.
+  @@index([status, leaseExpiresAt])
+  @@map("jobs")
+}

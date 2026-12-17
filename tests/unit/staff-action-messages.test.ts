@@ -1,3 +1,4 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LOCK_MESSAGE, lockedByFrom, TERMINATION_LABEL, TERMINATION_MESSAGE, terminatedByFrom } from "@/lib/learner/staff-action";
 
@@ -40,7 +41,7 @@ const fakeDb = {
 };
 
 vi.mock("@/server/db", () => ({ db: fakeDb }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
 
 const { getMyAttemptClock, FOCUS_TERMINATION_REASON, PROCTORING_TERMINATION_REASON } = await import("@/server/services/attempts");
 const learner = { id: "lina", email: "lina@example.com", name: "Lina", role: "LEARNER" as const };

@@ -245,8 +245,13 @@ describe("Result Published email", () => {
     const s = await scenario();
     await signIn(s.examiner);
     expect(await redirectOf(resultActions.moveAssessmentAction(s.assessment.id, "PUBLISHED"))).toBe("/forbidden");
-    await signIn(s.asha.me, { examCredentialId: s.asha.credentialId });
+    // A signed-in learner (own-password session, valid regardless of any exam-password window) is refused.
+    await signIn(s.asha.me);
     expect(await redirectOf(resultActions.moveAssessmentAction(s.assessment.id, "PUBLISHED"))).toBe("/forbidden");
+    // A legacy exam-password session that is no longer usable (window over, results not yet published,
+    // no attempt running) is ended by session validation — no session, so sent to sign in.
+    await signIn(s.asha.me, { examCredentialId: s.asha.credentialId });
+    expect(await redirectOf(resultActions.moveAssessmentAction(s.assessment.id, "PUBLISHED"))).toBe("/login");
     jar.clear();
     expect(await redirectOf(resultActions.moveAssessmentAction(s.assessment.id, "PUBLISHED"))).toBe("/login");
     expect(await resultLogs()).toHaveLength(0);

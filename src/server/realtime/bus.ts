@@ -71,6 +71,16 @@ export function createMonitoringBus(opts: { maxPerAssessment?: number; topicOf?:
 
 export type MonitoringBus = ReturnType<typeof createMonitoringBus>;
 
+/** The topic of the monitoring bus (and its Redis channel): the assessment. */
+export function monitoringTopic(e: MonitoringEvent): string {
+  return e.assessmentId;
+}
+
+/** The topic of the learner notification bus: the attempt, for PROCTOR_NOTIFICATION events only. */
+export function learnerNotificationTopic(e: MonitoringEvent): string | null {
+  return e.type === "PROCTOR_NOTIFICATION" ? e.attemptId : null;
+}
+
 /** Learner exam pages listening for notifications, per attempt, at most (several tabs). */
 export const MAX_LEARNER_STREAMS_PER_ATTEMPT = 3;
 
@@ -85,5 +95,5 @@ export const monitoringBus: MonitoringBus = (g.__monitoringBus ??= createMonitor
  */
 export const learnerNotificationBus: MonitoringBus = (g.__learnerNotificationBus ??= createMonitoringBus({
   maxPerAssessment: MAX_LEARNER_STREAMS_PER_ATTEMPT,
-  topicOf: (e) => (e.type === "PROCTOR_NOTIFICATION" ? e.attemptId : null),
+  topicOf: (e) => learnerNotificationTopic(e),
 }));

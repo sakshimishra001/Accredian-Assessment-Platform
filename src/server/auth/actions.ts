@@ -24,7 +24,7 @@ import { invalidateSession } from "./session";
  * "incorrect" message: a lockout must not reveal whether the account exists.
  */
 async function throttled(kind: LoginKind, email: string, ip: string | null | undefined, burn: () => Promise<unknown>) {
-  const retryAfterMs = loginRetryAfter(kind, email, ip);
+  const retryAfterMs = await loginRetryAfter(kind, email, ip);
   if (retryAfterMs === 0) return false;
   await burn();
   await recordAudit({
@@ -54,10 +54,10 @@ export async function loginAction(_prev: FormState, formData: FormData): Promise
     if (!outcome.ok) {
       // Unknown email and wrong password share one message so accounts can't be discovered.
       if (outcome.reason === "account_disabled") throw new ForbiddenError(LOGIN_ERRORS.account_disabled);
-      recordLoginFailure("staff", parsed.data.email, meta.ipAddress);
+      await recordLoginFailure("staff", parsed.data.email, meta.ipAddress);
       throw new ValidationError(LOGIN_ERRORS.invalid_credentials);
     }
-    recordLoginSuccess("staff", parsed.data.email, meta.ipAddress);
+    await recordLoginSuccess("staff", parsed.data.email, meta.ipAddress);
 
     await setSessionCookie(outcome.token, outcome.expiresAt);
     return resolvePostLoginPath(outcome.user.role, parsed.data.next);
@@ -83,8 +83,8 @@ export async function examLoginAction(_prev: FormState, formData: FormData): Pro
       throw new ValidationError(EXAM_LOGIN_ERRORS.invalid_credentials);
     }
     const outcome = await authenticateExamCredential(parsed.data.email, parsed.data.code, meta);
-    if (!outcome.ok && outcome.reason === "invalid_credentials") recordLoginFailure("exam", parsed.data.email, meta.ipAddress);
-    if (outcome.ok) recordLoginSuccess("exam", parsed.data.email, meta.ipAddress);
+    if (!outcome.ok && outcome.reason === "invalid_credentials") await recordLoginFailure("exam", parsed.data.email, meta.ipAddress);
+    if (outcome.ok) await recordLoginSuccess("exam", parsed.data.email, meta.ipAddress);
     if (!outcome.ok) {
       if (outcome.reason === "account_disabled") throw new ForbiddenError(EXAM_LOGIN_ERRORS.account_disabled);
       if (outcome.reason === "not_yet_valid" && outcome.validFrom) {
@@ -121,7 +121,7 @@ export async function learnerLoginAction(_prev: ActionResult<string> | null, for
       throw new ValidationError(LEARNER_LOGIN_ERRORS.invalid_credentials);
     }
     const outcome = await authenticateLearner(parsed.data.email, parsed.data.password, meta);
-    if (!outcome.ok && outcome.reason === "invalid_credentials") recordLoginFailure("exam", parsed.data.email, meta.ipAddress);
+    if (!outcome.ok && outcome.reason === "invalid_credentials") await recordLoginFailure("exam", parsed.data.email, meta.ipAddress);
     if (!outcome.ok) {
       if (outcome.reason === "account_disabled") throw new ForbiddenError(LEARNER_LOGIN_ERRORS.account_disabled);
       if (outcome.reason === "not_yet_valid" && outcome.validFrom) {
@@ -129,7 +129,7 @@ export async function learnerLoginAction(_prev: ActionResult<string> | null, for
       }
       throw new ValidationError(LEARNER_LOGIN_ERRORS[outcome.reason]);
     }
-    recordLoginSuccess("exam", parsed.data.email, meta.ipAddress);
+    await recordLoginSuccess("exam", parsed.data.email, meta.ipAddress);
 
     await setSessionCookie(outcome.token, outcome.expiresAt);
     const landing = await getLearnerLandingPath(outcome.user);

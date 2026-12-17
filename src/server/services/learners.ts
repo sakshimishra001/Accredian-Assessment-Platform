@@ -5,6 +5,7 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@
 import { addLearnerSchema } from "@/lib/validation/academic";
 import { createLearnerSchema, userStatusSchema } from "@/lib/validation/learner";
 import { AuditAction, recordAudit } from "../audit";
+import { insensitive } from "../db-filters";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin, assertRole } from "../authz";
 import { db, type DbTx } from "../db";
@@ -263,7 +264,7 @@ export async function listLearners(actor: SessionUser, filters: { batchId?: stri
     where: {
       role: Role.LEARNER,
       ...(filters.batchId ? { batchMemberships: { some: { batchId: filters.batchId } } } : {}),
-      ...(q ? { OR: [{ name: { contains: q, mode: "insensitive" } }, { email: { contains: q, mode: "insensitive" } }] } : {}),
+      ...(q ? { OR: [{ name: insensitive({ contains: q }) }, { email: insensitive({ contains: q }) }] } : {}),
     },
     orderBy: [{ name: "asc" }],
     take: 500,

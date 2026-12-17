@@ -3,6 +3,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { activeFlagSchema, createCourseSchema, updateCourseSchema } from "@/lib/validation/academic";
 import { AuditAction, recordAudit } from "../audit";
+import { insensitive } from "../db-filters";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin } from "../authz";
 import { db, type DbTx } from "../db";
@@ -27,7 +28,7 @@ async function assertCourseUnique(tx: DbTx, values: { code?: string; name?: stri
   if (values.code && (await tx.course.count({ where: { code: values.code, ...not } }))) {
     throw new ConflictError("A course with this code already exists.");
   }
-  if (values.name && (await tx.course.count({ where: { name: { equals: values.name, mode: "insensitive" }, ...not } }))) {
+  if (values.name && (await tx.course.count({ where: { name: insensitive({ equals: values.name }), ...not } }))) {
     throw new ConflictError("A course with this name already exists.");
   }
 }

@@ -1,3 +1,4 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
@@ -23,14 +24,14 @@ vi.mock("@/server/db", () => ({
       update: async (args: unknown) => void userUpdates.push(args),
     },
     session: { create: async ({ data }: { data: Record<string, unknown> }) => void sessions.push(data) },
-    auditLog: { create: async ({ data }: { data: Record<string, unknown> }) => void audits.push(data) },
+    auditLog: { createMany: async ({ data }: { data: Record<string, unknown>[] }) => void audits.push(...data) },
     examCredential: { update: async () => undefined },
     assessment: { findUnique: async () => ({ publishedAt: null, status: "ACTIVE" }) },
     assessmentCandidate: { findFirst: async () => null },
   },
 }));
 vi.mock("@/server/services/assessments", () => ({ syncTimeBasedStatuses: async () => undefined }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
 
 const { hashPassword } = await import("@/server/auth/password");
 const { authenticateLearner } = await import("@/server/auth/exam-login");

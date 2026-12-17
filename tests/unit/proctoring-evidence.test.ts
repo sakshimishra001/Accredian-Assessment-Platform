@@ -1,3 +1,4 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import { createScreenMonitor, screenProblem, screenStateOf, sharedSurfaceOk, typ
 import { createSnapshotScheduler, nextSnapshotDelay } from "@/lib/proctoring/snapshot-schedule";
 import { allowsEvidenceImages, contentSecurityPolicy, originOf } from "@/lib/security/csp";
 import { createMonitoringBus } from "@/server/realtime/bus";
+import { inProcessTransport } from "@/server/realtime/transport";
 import { createPresenceStore } from "@/server/realtime/presence";
 import { createMonitoringStream } from "@/server/realtime/sse";
 
@@ -97,7 +99,7 @@ vi.mock("@/server/storage", async (importOriginal) => ({
   evidenceStorage: () => fakeStore,
   evidenceStorageFor: () => fakeStore,
 }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
 
 const { uploadEvidence, listAttemptEvidence, getEvidence, evidenceImage, evidenceCountsByAttempt, EVIDENCE_URL_SECONDS } = await import("@/server/services/proctoring-evidence");
 const { recordPresence } = await import("@/server/services/presence");
@@ -588,7 +590,7 @@ describe("camera / face / screen status for the proctor", () => {
       await recordPresence(actor("lina"), "att-lina", CONN, NOW, status("on", "multiple", "stopped"));
     });
     expect(events.map((e) => `${e.type}:${e.assessmentId}`)).toEqual(["LEARNER_ONLINE:exam-A", "PROCTORING_STATUS_CHANGED:exam-A"]);
-    expect(presenceStore.get("att-lina")!.status).toEqual(status("on", "multiple", "stopped"));
+    expect((await presenceStore.get("att-lina"))!.status).toEqual(status("on", "multiple", "stopped"));
   });
 
   it("a malformed status, or someone else's attempt, is refused and publishes nothing", async () => {
@@ -607,7 +609,7 @@ describe("camera / face / screen status for the proctor", () => {
     try {
       const abort = new AbortController();
       const read = (assessmentId: string) => {
-        const reader = createMonitoringStream({ assessmentId, bus: monitoringBus, signal: abort.signal, recheck: async () => true }).getReader();
+        const reader = createMonitoringStream({ assessmentId, transport: inProcessTransport(monitoringBus), signal: abort.signal, recheck: async () => true }).getReader();
         let text = "";
         void (async () => {
           for (;;) {
@@ -634,13 +636,13 @@ describe("camera / face / screen status for the proctor", () => {
     }
   });
 
-  it("a presence store keeps the last status per attempt, apart per assessment", () => {
+  it("a presence store keeps the last status per attempt, apart per assessment", async () => {
     const bus = createMonitoringBus();
-    const store = createPresenceStore({ bus, clock: () => 1_000 });
-    store.heartbeat({ attemptId: "t1", assessmentId: "A", learnerId: "l1", connectionId: CONN }, status("off", null, null));
-    store.heartbeat({ attemptId: "t2", assessmentId: "B", learnerId: "l2", connectionId: CONN }, status("on", "one", "sharing"));
-    expect(store.get("t1")!.status.camera).toBe("off");
-    expect(store.get("t2")!.status.screen).toBe("sharing");
+    const store = createPresenceStore({ transport: inProcessTransport(bus), clock: () => 1_000 });
+    await store.heartbeat({ attemptId: "t1", assessmentId: "A", learnerId: "l1", connectionId: CONN }, status("off", null, null));
+    await store.heartbeat({ attemptId: "t2", assessmentId: "B", learnerId: "l2", connectionId: CONN }, status("on", "one", "sharing"));
+    expect((await store.get("t1"))!.status.camera).toBe("off");
+    expect((await store.get("t2"))!.status.screen).toBe("sharing");
     store.clear();
   });
 });

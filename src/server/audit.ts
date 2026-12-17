@@ -108,15 +108,12 @@ export async function recordAudits(entries: AuditEntry[], tx: DbTx = db) {
   });
 }
 
+/**
+ * One audit entry, written as a single INSERT. Written with createMany (one row), not create: on MySQL
+ * `create` reads the inserted row back in a second statement (no RETURNING), and nothing here uses it.
+ * The row is the same either way — id (cuid) and createdAt from the schema defaults, every column as
+ * given — and is written in `tx`, so it commits or rolls back with the caller's changes.
+ */
 export async function recordAudit(entry: AuditEntry, tx: DbTx = db) {
-  await tx.auditLog.create({
-    data: {
-      actorId: entry.actorId ?? null,
-      action: entry.action,
-      entityType: entry.entityType,
-      entityId: entry.entityId,
-      metadata: entry.metadata,
-      ipAddress: entry.ipAddress ?? null,
-    },
-  });
+  await recordAudits([entry], tx);
 }

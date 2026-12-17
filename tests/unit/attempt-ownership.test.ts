@@ -1,3 +1,4 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
@@ -53,14 +54,22 @@ const fakeDb = {
     findMany: async ({ where }: { where: { assessmentId: string; id?: { in: string[] } } }) => questions.filter((q) => q.assessmentId === where.assessmentId && (!where.id || where.id.in.includes(q.id))),
   },
   attemptResponse: {
-    findMany: async () => [],
-    findUnique: async ({ where }: { where: { attemptId_assessmentQuestionId: { attemptId: string; assessmentQuestionId: string } } }) => {
-      const k = where.attemptId_assessmentQuestionId;
-      return responses.get(`${k.attemptId}:${k.assessmentQuestionId}`) ?? null;
+    // The stored answers of one attempt (autosave reads their clientSeq in one query).
+    findMany: async (args?: { where?: { attemptId?: string; assessmentQuestionId?: { in: string[] } } }) => {
+      const w = args?.where;
+      if (!w?.attemptId || !w.assessmentQuestionId) return [];
+      return w.assessmentQuestionId.in.flatMap((q) => {
+        const r = responses.get(`${w.attemptId}:${q}`);
+        return r ? [{ assessmentQuestionId: q, clientSeq: r.clientSeq }] : [];
+      });
     },
-    upsert: async ({ where, create, update }: { where: { attemptId_assessmentQuestionId: { attemptId: string; assessmentQuestionId: string } }; create: Row; update: Row }) => {
+    createMany: async ({ data }: { data: Row[] }) => {
+      for (const d of data) responses.set(`${d.attemptId}:${d.assessmentQuestionId}`, d);
+      return { count: data.length };
+    },
+    update: async ({ where, data }: { where: { attemptId_assessmentQuestionId: { attemptId: string; assessmentQuestionId: string } }; data: Row }) => {
       const k = `${where.attemptId_assessmentQuestionId.attemptId}:${where.attemptId_assessmentQuestionId.assessmentQuestionId}`;
-      responses.set(k, { ...(responses.get(k) ?? create), ...update });
+      responses.set(k, { ...responses.get(k)!, ...data });
     },
   },
   proctoringEvent: {
@@ -69,7 +78,7 @@ const fakeDb = {
       return { id: `event-${events.length}` };
     },
   },
-  auditLog: { create: async ({ data }: { data: Row }) => void audits.push(data) },
+  auditLog: { createMany: async ({ data }: { data: Row[] }) => void audits.push(...data) },
   // Transactions run one at a time, as the attempt row lock makes them in PostgreSQL.
   $transaction: <T,>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
     const run = queue.then(() => fn(fakeDb));
@@ -79,9 +88,12 @@ const fakeDb = {
 };
 
 vi.mock("@/server/db", () => ({ db: fakeDb }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+// Option tokens (learners send tokens, never option ids): a fixed test-only key.
+vi.stubEnv("EXAM_OPTION_TOKEN_SECRET", "7e57".repeat(16));
 
 const { recordProctoringEvent, saveResponses, getMyAttemptClock, submitAttempt } = await import("@/server/services/attempts");
+const { learnerOptionToken } = await import("@/server/security/option-tokens");
 const { monitoringBus } = await import("@/server/realtime/bus");
 const { NotFoundError } = await import("@/lib/errors");
 const { createFocusMonitor } = await import("@/lib/proctoring/focus-monitor");
@@ -151,7 +163,7 @@ beforeEach(() => seed());
 describe("the learner's own attempt is found whatever assessment their session defaults to", () => {
   it("autosave works: the answer is stored on the attempt the exam screen shows (the same id)", async () => {
     for (const actor of [legacyLearner, passwordLearner]) {
-      const r = await saveResponses(actor, "attempt-B", { responses: [{ assessmentQuestionId: "q1", selectedOptionIds: ["o1"], clientSeq: actor === legacyLearner ? 1 : 2 }] }, NOW);
+      const r = await saveResponses(actor, "attempt-B", { responses: [{ assessmentQuestionId: "q1", selectedOptionIds: [learnerOptionToken("attempt-B", "q1", "o1")], clientSeq: actor === legacyLearner ? 1 : 2 }] }, NOW);
       expect(r).toMatchObject({ saved: 1, ignored: 0 });
     }
     expect(responses.get("attempt-B:q1")).toMatchObject({ attemptId: "attempt-B", assessmentId: "assessment-B", selectedOptionIds: ["o1"], clientSeq: 2 });

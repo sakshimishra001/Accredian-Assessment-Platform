@@ -12,6 +12,7 @@ import { finalizeEvaluation, getEvaluation, listMyEvaluations, saveEvaluation } 
 import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { getAttemptResult, getMyResult, getMyResults, listAssessmentResults, reopenEvaluation } from "@/server/services/results";
 import { assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase, shortAnswer } from "./helpers";
+import { learnerOptionToken } from "@/server/security/option-tokens";
 
 beforeEach(resetDatabase);
 afterAll(() => db.$disconnect());
@@ -127,7 +128,8 @@ describe("objective-only assessments", () => {
       ["correct", 2],
       ["incorrect", -0.5],
     ]);
-    expect(mine.result?.questions?.[1].correctOptionIds).toEqual([b.options[1].id]);
+    // The result page shows option ids; the exam showed this attempt's tokens.
+    expect(mine.result!.questions![1].correctOptionIds!.map((id) => learnerOptionToken(view.attempt.id, b.assessmentQuestionId, id))).toEqual([b.options[1].id]);
     expect((await db.assessmentAttempt.findUniqueOrThrow({ where: { id: view.attempt.id } })).evaluationStatus).toBe("COMPLETED");
   });
 });

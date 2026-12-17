@@ -95,11 +95,15 @@ describe("assessment creation", () => {
 
   it("validates required fields and rejects invalid data", async () => {
     const { admin, course } = await world();
-    for (const missing of ["name", "courseId", "type", "durationMinutes", "startAt", "endAt", "passingMarks"]) {
+    for (const missing of ["name", "type", "durationMinutes", "startAt", "endAt", "passingMarks"]) {
       const input: Record<string, unknown> = details(course.id);
       delete input[missing];
       await expect(createAssessment(admin, input)).rejects.toMatchObject({ fieldErrors: { [missing]: expect.any(Array) } });
     }
+    // No course is chosen any more (it follows the batch): with neither a batch nor a course, the batch is required.
+    const noBatch: Record<string, unknown> = details(course.id);
+    delete noBatch.courseId;
+    await expect(createAssessment(admin, noBatch)).rejects.toMatchObject({ fieldErrors: { batchId: ["Choose the batch that will take this assessment"] } });
     await expectError(createAssessment(admin, details(course.id, { name: "AI" })), ValidationError);
     await expectError(createAssessment(admin, details(course.id, { type: "ESSAY" })), ValidationError);
     expect(await db.assessment.count()).toBe(0);
@@ -143,7 +147,8 @@ describe("question paper selection", () => {
     const { admin, course, batch } = await world();
     const paper = await createQuestionPaper(admin, { name: "Half done", courseId: course.id });
     const s = await addSection(admin, paper.id, { title: "A" });
-    await addPaperQuestion(admin, s.id, mcqSingle({ text: "No marks", marks: 0 }));
+    // marks 0 is a valid question (0–1000), but negative marks may not exceed marks, so zero them too.
+    await addPaperQuestion(admin, s.id, mcqSingle({ text: "No marks", marks: 0, negativeMarks: 0 }));
     await expect(createAssessment(admin, details(course.id, { paperId: paper.id, batchId: batch.id }))).rejects.toMatchObject({
       fieldErrors: { paperId: ["This question paper is incomplete: Q1 has no marks."] },
     });

@@ -1,3 +1,4 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
@@ -43,12 +44,12 @@ const fakeDb = {
       return { count: before - rows.length };
     },
   },
-  auditLog: { create: async ({ data }: { data: Record<string, unknown> }) => void audits.push(data) },
+  auditLog: { createMany: async ({ data }: { data: Record<string, unknown>[] }) => void audits.push(...data) },
   $transaction: async <T,>(fn: (tx: unknown) => Promise<T>) => fn(fakeDb),
 };
 
 vi.mock("@/server/db", () => ({ db: fakeDb }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
 
 const { assertCanProctor, assignProctor, proctorAccess, unassignProctor } = await import("@/server/services/proctor-assignments");
 const { ConflictError, ForbiddenError, NotFoundError, ValidationError } = await import("@/lib/errors");

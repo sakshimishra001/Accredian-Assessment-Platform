@@ -36,6 +36,23 @@ export function ruleNeedsCount(rule: SectionAttemptRule): boolean {
   return rule !== SectionAttemptRule.ALL;
 }
 
+/**
+ * How many items a learner may answer in a section, or null when there is no limit. "Attempt any N",
+ * "Attempt up to N" and "Attempt exactly N" allow at most N answered items; "Attempt all" and
+ * "Best N count" allow every item (the best N count). A case or passage is one item: it is answered
+ * when any of its sub-questions is. Enforced by the attempt service on every save, answer-file
+ * upload and submit; the exam screen applies the same limit before saving.
+ */
+export function sectionAnswerLimit(rule: SectionAttemptRule | string, count: number | null): number | null {
+  const limited = rule === SectionAttemptRule.ANY_N || rule === SectionAttemptRule.UP_TO_N || rule === SectionAttemptRule.EXACTLY_N;
+  return limited && count != null ? count : null;
+}
+
+/** The learner-facing message when an answer would go over a section's limit. */
+export function sectionLimitMessage(sectionTitle: string, limit: number): string {
+  return `“${sectionTitle}” allows at most ${limit} answered question${limit === 1 ? "" : "s"}. Clear one of your answers in this section before answering another.`;
+}
+
 /** "Attempt any 5 of 8", "Best 5 of 7 count", … (for review screens and learner instructions). */
 export function attemptRuleText(rule: SectionAttemptRule, count: number | null, itemCount: number): string {
   const n = count ?? 0;

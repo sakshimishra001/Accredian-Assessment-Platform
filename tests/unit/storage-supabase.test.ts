@@ -95,6 +95,7 @@ describe("Supabase storage settings", () => {
     STORAGE_DRIVER: "supabase",
     SUPABASE_URL: URL_,
     SUPABASE_SERVICE_ROLE_KEY: KEY,
+    EXAM_OPTION_TOKEN_SECRET: "cd".repeat(32),
   };
 
   it("production accepts the supabase driver with URL and key; the bucket defaults to assessment-files", () => {

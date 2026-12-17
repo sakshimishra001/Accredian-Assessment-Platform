@@ -1,3 +1,4 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
@@ -62,7 +63,6 @@ function makeTx(t: Tables) {
       },
     },
     auditLog: {
-      create: async ({ data }: { data: Row }) => (op("auditLog.create"), t.audits.push({ ...data, id: `a${t.audits.length}` })),
       createMany: async ({ data }: { data: Row[] }) => (op("auditLog.createMany"), t.audits.push(...data.map((d, k) => ({ ...d, id: `am${t.audits.length + k}` }))), { count: data.length }),
     },
   };
@@ -80,7 +80,7 @@ const fakeDb = {
 };
 
 vi.mock("@/server/db", () => ({ db: fakeDb }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
 
 const { createPaperFromImport, saveImportToPaper, parseQuestionImport } = await import("@/server/services/question-import");
 const { Prisma } = await import("@/generated/prisma/client");
@@ -143,14 +143,14 @@ describe("create a paper and import 50 MCQs (the production case)", () => {
     expect(calls).toEqual([
       "course.findUnique",
       "questionPaper.create",
-      "auditLog.create", // paper created
+      "auditLog.createMany", // paper created
       "paperSection.createMany",
       "question.createMany",
       "questionOption.createMany",
       "paperQuestion.createMany",
       "auditLog.createMany", // 50 × question created
       "questionPaper.update",
-      "auditLog.create", // paper imported
+      "auditLog.createMany", // paper imported
     ]);
     expect(calls).not.toContain("course.count");
   });
@@ -240,7 +240,7 @@ describe("importing into an existing draft paper", () => {
     const sectionA = committed.sections.find((s) => s.title === "Section A")!;
     expect(committed.items.filter((i) => i.sectionId === sectionA.id).map((i) => i.position)).toEqual([1, 2, 3, 4, 5]);
     expect(committed.sections.find((s) => s.title === "Section B")).toMatchObject({ position: 2 });
-    expect(calls.filter((c) => c.endsWith("createMany")).length).toBeLessThanOrEqual(5);
+    expect(calls.filter((c) => c.endsWith("createMany") && c !== "auditLog.createMany").length).toBeLessThanOrEqual(5); // bulk content writes (audit entries are single-row createMany)
 
     // The same question again: refused before anything is written.
     await expect(saveImportToPaper(admin, first.paper.id, parse(mcqCsv(1, "Section A")))).rejects.toBeInstanceOf(ValidationError);

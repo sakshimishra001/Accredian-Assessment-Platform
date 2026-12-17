@@ -526,7 +526,7 @@ describe("email outbox", () => {
   it("the request only queues emails; the worker delivers them afterwards and records the outcome", async () => {
     const { admin, a } = await assessmentWithAssignmentEmail(3);
     const send = vi.spyOn(mail, "send");
-    expect(await dispatchAssessmentEvent(a.id, "ASSIGNMENT", admin.id)).toEqual({ queued: 3 });
+    expect(await dispatchAssessmentEvent(a.id, "ASSIGNMENT", admin.id)).toEqual({ queued: 3, duplicates: 0 });
     expect(send).not.toHaveBeenCalled();
     const queued = await db.communicationLog.findMany();
     expect(queued.map((r) => r.status)).toEqual(["PENDING", "PENDING", "PENDING"]);

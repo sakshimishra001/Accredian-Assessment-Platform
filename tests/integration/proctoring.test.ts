@@ -26,6 +26,8 @@ let n = 0;
 const incident = () => `incident-${++n}-${crypto.randomUUID().slice(0, 8)}`;
 const events = (attemptId: string) => db.proctoringEvent.findMany({ where: { attemptId }, orderBy: [{ violationNumber: "asc" }, { createdAt: "asc" }] });
 const attemptRow = (id: string) => db.assessmentAttempt.findUniqueOrThrow({ where: { id } });
+/** The event log in server-time order (camera / face notices have no violation number to order by). */
+const timeline = (attemptId: string) => db.proctoringEvent.findMany({ where: { attemptId }, orderBy: [{ timestamp: "asc" }, { createdAt: "asc" }] });
 
 async function scenario(settings: Record<string, unknown> = {}) {
   const admin = await createActor(Role.ADMIN);
@@ -196,10 +198,11 @@ describe("recording events", () => {
     expect(await db.auditLog.count({ where: { action: AuditAction.PROCTORING_VIOLATION, entityId: l.attemptId } })).toBe(2);
   });
 
-  it("camera events are recorded once the camera is required (infrastructure only — nothing detects them yet)", async () => {
+  it("camera and face events are recorded as notices once the camera is required — never counted", async () => {
     const s = await scenario({ proctoringEnabled: true, cameraRequired: true, faceDetectionEnabled: true, faceMissingDetectionEnabled: true, focusMaxViolations: 5 });
     const l = await s.start();
-    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "FACE_NOT_DETECTED", incidentId: incident() }, at(s.T, 1))).toMatchObject({ recorded: true, violations: 1 });
+    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "FACE_NOT_DETECTED", incidentId: incident() }, at(s.T, 1))).toMatchObject({ recorded: true, outcome: "RECORDED", violations: 0 });
+    expect(await events(l.attemptId)).toMatchObject([{ eventType: "FACE_NOT_DETECTED", violationNumber: null, actionTaken: null }]);
     expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "MULTIPLE_FACES", incidentId: incident() }, at(s.T, 2))).toMatchObject({ recorded: false, outcome: "IGNORED" });
   });
 });
@@ -209,8 +212,8 @@ describe("camera (step 4)", () => {
   it("camera required with proctoring on: the learner is told before starting and the exam requires it", async () => {
     const s = await scenario({ proctoringEnabled: true, cameraRequired: true, focusMaxViolations: 4, focusViolationAction: "LOCK" });
     const l = await s.start();
-    expect(l.view.assessment.camera).toEqual({ maxViolations: 4, action: "LOCK", faceDetection: null });
-    expect((await getMyExamOverview(l.user, s.T)).assessment.camera).toEqual({ maxViolations: 4, action: "LOCK", faceDetection: null });
+    expect(l.view.assessment.camera).toEqual({ maxViolations: 4, action: "LOCK", faceDetection: null, snapshots: false });
+    expect((await getMyExamOverview(l.user, s.T)).assessment.camera).toEqual({ maxViolations: 4, action: "LOCK", faceDetection: null, snapshots: false });
     // Browser-only controls stay as configured (off): the camera doesn't turn anything else on.
     expect(l.view.assessment).toMatchObject({ focusMonitoring: null, fullscreen: null, clipboardMonitoring: null });
   });
@@ -229,35 +232,46 @@ describe("camera (step 4)", () => {
     }
   });
 
-  it("camera loss and revocation are violations on the shared counter, enforced at the limit", async () => {
+  it("camera loss and revocation are notices: recorded, never counted; only counted violations reach the limit", async () => {
     const s = await scenario({ proctoringEnabled: true, cameraRequired: true, focusMonitoringEnabled: true, focusMaxViolations: 3, focusViolationAction: "TERMINATE" });
     const l = await s.start();
-    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "CAMERA_DISABLED", incidentId: incident() }, at(s.T, 1))).toMatchObject({ recorded: true, outcome: "WARNING", violations: 1 });
-    expect(await recordFocusViolation(l.user, l.attemptId, incident(), at(s.T, 2))).toMatchObject({ recorded: true, violations: 2 });
-    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "CAMERA_PERMISSION_REVOKED", incidentId: incident() }, at(s.T, 3))).toMatchObject({ recorded: true, outcome: "TERMINATED", violations: 3 });
-    expect((await events(l.attemptId)).map((e) => [e.eventType, e.violationNumber, e.severity, e.actionTaken])).toEqual([
-      ["CAMERA_DISABLED", 1, "MEDIUM", null],
-      ["FOCUS_LOST", 2, "MEDIUM", null],
-      ["CAMERA_PERMISSION_REVOKED", 3, "HIGH", "TERMINATE"],
+    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "CAMERA_DISABLED", incidentId: incident() }, at(s.T, 1))).toMatchObject({ recorded: true, outcome: "RECORDED", violations: 0 });
+    expect(await recordFocusViolation(l.user, l.attemptId, incident(), at(s.T, 2))).toMatchObject({ recorded: true, violations: 1 });
+    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "CAMERA_PERMISSION_REVOKED", incidentId: incident() }, at(s.T, 3))).toMatchObject({ recorded: true, outcome: "RECORDED", violations: 1 });
+    expect((await timeline(l.attemptId)).map((e) => [e.eventType, e.violationNumber, e.severity, e.actionTaken])).toEqual([
+      ["CAMERA_DISABLED", null, "MEDIUM", null],
+      ["FOCUS_LOST", 1, "MEDIUM", null],
+      ["CAMERA_PERMISSION_REVOKED", null, "HIGH", null],
     ]);
-    expect(await attemptRow(l.attemptId)).toMatchObject({ status: "TERMINATED", terminatedById: null, terminationReason: PROCTORING_TERMINATION_REASON, focusViolations: 3 });
-    expect((await getMyExamOverview(l.user, at(s.T, 4))).attempts.at(-1)).toMatchObject({ status: "TERMINATED", terminatedByFocus: true });
+    expect(await attemptRow(l.attemptId)).toMatchObject({ status: "IN_PROGRESS", terminatedAt: null, focusViolations: 1 });
+
+    // The limit is reached only by counted violations.
+    expect(await recordFocusViolation(l.user, l.attemptId, incident(), at(s.T, 4))).toMatchObject({ recorded: true, violations: 2 });
+    expect(await recordFocusViolation(l.user, l.attemptId, incident(), at(s.T, 5))).toMatchObject({ recorded: true, outcome: "TERMINATED", violations: 3 });
+    expect(await attemptRow(l.attemptId)).toMatchObject({ status: "TERMINATED", terminatedById: null, terminationReason: FOCUS_TERMINATION_REASON, focusViolations: 3 });
+    expect((await getMyExamOverview(l.user, at(s.T, 6))).attempts.at(-1)).toMatchObject({ status: "TERMINATED", terminatedByFocus: true });
   });
 
-  it("LOCK: a camera loss at the limit locks the attempt", async () => {
-    const s = await scenario({ proctoringEnabled: true, cameraRequired: true, focusMaxViolations: 1, focusViolationAction: "LOCK" });
+  it("LOCK: a camera loss never locks the attempt; a counted violation at the limit does", async () => {
+    const s = await scenario({ proctoringEnabled: true, cameraRequired: true, focusMonitoringEnabled: true, focusMaxViolations: 1, focusViolationAction: "LOCK" });
     const l = await s.start();
-    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "CAMERA_DISABLED", incidentId: incident() }, at(s.T, 1))).toMatchObject({ outcome: "LOCKED", violations: 1 });
-    expect((await attemptRow(l.attemptId)).lockedAt).toEqual(at(s.T, 1));
+    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "CAMERA_DISABLED", incidentId: incident() }, at(s.T, 1))).toMatchObject({ outcome: "RECORDED", violations: 0 });
+    expect(await attemptRow(l.attemptId)).toMatchObject({ lockedAt: null, focusViolations: 0 });
+    expect(await recordFocusViolation(l.user, l.attemptId, incident(), at(s.T, 2))).toMatchObject({ outcome: "LOCKED", violations: 1 });
+    expect((await attemptRow(l.attemptId)).lockedAt).toEqual(at(s.T, 2));
   });
 
-  it("one departure counts once: a camera loss and the fullscreen exit to fix it share an incident", async () => {
+  it("one departure counts once: a camera notice in an incident doesn't count, the fullscreen exit in it counts once", async () => {
     const s = await scenario({ proctoringEnabled: true, cameraRequired: true, fullscreenEnabled: true, focusMaxViolations: 5 });
     const l = await s.start();
     const id = incident();
-    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "CAMERA_PERMISSION_REVOKED", incidentId: id }, at(s.T, 1))).toMatchObject({ recorded: true, violations: 1 });
-    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "FULLSCREEN_EXIT", incidentId: id }, at(s.T, 2))).toMatchObject({ recorded: false, violations: 1 });
-    expect(await events(l.attemptId)).toHaveLength(1);
+    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "CAMERA_PERMISSION_REVOKED", incidentId: id }, at(s.T, 1))).toMatchObject({ recorded: true, outcome: "RECORDED", violations: 0 });
+    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "FULLSCREEN_EXIT", incidentId: id }, at(s.T, 2))).toMatchObject({ recorded: true, violations: 1 });
+    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "FULLSCREEN_EXIT", incidentId: id }, at(s.T, 3))).toMatchObject({ recorded: false, violations: 1 });
+    expect((await timeline(l.attemptId)).map((e) => [e.eventType, e.violationNumber])).toEqual([
+      ["CAMERA_PERMISSION_REVOKED", null],
+      ["FULLSCREEN_EXIT", 1],
+    ]);
   });
 
   it("camera events carry no media: only small plain values are accepted", async () => {
@@ -277,7 +291,7 @@ describe("face detection (step 5)", () => {
   it("face settings reach the learner's exam (instructions and exam) only when in force", async () => {
     const s = await scenario({ ...FACE, focusMaxViolations: 5, focusViolationAction: "WARN" });
     const l = await s.start();
-    const expected = { maxViolations: 5, action: "WARN", faceDetection: { missing: true, multiple: true } };
+    const expected = { maxViolations: 5, action: "WARN", faceDetection: { missing: true, multiple: true }, snapshots: false };
     expect(l.view.assessment.camera).toEqual(expected);
     expect((await getMyExamOverview(l.user, s.T)).assessment.camera).toEqual(expected);
   });
@@ -314,47 +328,54 @@ describe("face detection (step 5)", () => {
     expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "FACE_NOT_DETECTED", incidentId: incident() }, at(s.T, 2))).toMatchObject({ recorded: true });
   });
 
-  it("face events count toward WARN (recorded, the learner carries on)", async () => {
+  it("face events are notices: recorded with their details, never counted (the learner carries on)", async () => {
     const s = await scenario({ ...FACE, focusMaxViolations: 2, focusViolationAction: "WARN" });
     const l = await s.start();
     const types = ["FACE_NOT_DETECTED", "MULTIPLE_FACES", "FACE_NOT_DETECTED"] as const;
     for (const [i, eventType] of types.entries()) {
       const faces = eventType === "MULTIPLE_FACES" ? 2 : 0;
-      expect(await recordProctoringEvent(l.user, l.attemptId, { eventType, incidentId: incident(), durationMs: 10_000, metadata: { faces } }, at(s.T, i + 1))).toMatchObject({ recorded: true, violations: i + 1 });
+      expect(await recordProctoringEvent(l.user, l.attemptId, { eventType, incidentId: incident(), durationMs: 10_000, metadata: { faces } }, at(s.T, i + 1))).toMatchObject({ recorded: true, outcome: "RECORDED", violations: 0 });
     }
-    expect(await attemptRow(l.attemptId)).toMatchObject({ status: "IN_PROGRESS", lockedAt: null, focusViolations: 3 });
-    expect((await events(l.attemptId)).map((e) => [e.eventType, e.metadata])).toEqual([
+    expect(await attemptRow(l.attemptId)).toMatchObject({ status: "IN_PROGRESS", lockedAt: null, focusViolations: 0 });
+    expect((await timeline(l.attemptId)).map((e) => [e.eventType, e.metadata])).toEqual([
       ["FACE_NOT_DETECTED", { faces: 0 }],
       ["MULTIPLE_FACES", { faces: 2 }],
       ["FACE_NOT_DETECTED", { faces: 0 }],
     ]);
   });
 
-  it("face events count toward LOCK", async () => {
+  it("face events never lock the attempt, even past the limit", async () => {
     const s = await scenario({ ...FACE, focusMaxViolations: 2, focusViolationAction: "LOCK" });
     const l = await s.start();
     await recordProctoringEvent(l.user, l.attemptId, { eventType: "MULTIPLE_FACES", incidentId: incident() }, at(s.T, 1));
-    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "FACE_NOT_DETECTED", incidentId: incident() }, at(s.T, 2))).toMatchObject({ outcome: "LOCKED", violations: 2 });
-    expect((await attemptRow(l.attemptId)).lockedAt).toEqual(at(s.T, 2));
+    await recordProctoringEvent(l.user, l.attemptId, { eventType: "FACE_NOT_DETECTED", incidentId: incident() }, at(s.T, 2));
+    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "FACE_NOT_DETECTED", incidentId: incident() }, at(s.T, 3))).toMatchObject({ outcome: "RECORDED", violations: 0 });
+    expect(await attemptRow(l.attemptId)).toMatchObject({ lockedAt: null, focusViolations: 0, status: "IN_PROGRESS" });
   });
 
-  it("face events count toward TERMINATE, on the same counter as focus and camera", async () => {
+  it("face and camera events never terminate; only counted violations reach the TERMINATE limit", async () => {
     const s = await scenario({ ...FACE, focusMonitoringEnabled: true, focusMaxViolations: 3, focusViolationAction: "TERMINATE" });
     const l = await s.start();
     await recordFocusViolation(l.user, l.attemptId, incident(), at(s.T, 1));
     await recordProctoringEvent(l.user, l.attemptId, { eventType: "CAMERA_DISABLED", incidentId: incident() }, at(s.T, 2));
-    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "FACE_NOT_DETECTED", incidentId: incident() }, at(s.T, 3))).toMatchObject({ outcome: "TERMINATED", violations: 3 });
-    expect(await attemptRow(l.attemptId)).toMatchObject({ status: "TERMINATED", terminatedById: null, terminationReason: PROCTORING_TERMINATION_REASON });
+    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "FACE_NOT_DETECTED", incidentId: incident() }, at(s.T, 3))).toMatchObject({ outcome: "RECORDED", violations: 1 });
+    expect(await attemptRow(l.attemptId)).toMatchObject({ status: "IN_PROGRESS", focusViolations: 1 });
+    await recordFocusViolation(l.user, l.attemptId, incident(), at(s.T, 4));
+    expect(await recordFocusViolation(l.user, l.attemptId, incident(), at(s.T, 5))).toMatchObject({ outcome: "TERMINATED", violations: 3 });
+    expect(await attemptRow(l.attemptId)).toMatchObject({ status: "TERMINATED", terminatedById: null, terminationReason: FOCUS_TERMINATION_REASON });
   });
 
-  it("one departure counts once: focus loss, fullscreen exit and a missing face sharing an incident", async () => {
+  it("one departure counts once: focus loss and fullscreen exit share an incident; a missing face in it is a notice", async () => {
     const s = await scenario({ ...FACE, focusMonitoringEnabled: true, fullscreenEnabled: true, focusMaxViolations: 5 });
     const l = await s.start();
     const id = incident();
     expect(await recordFocusViolation(l.user, l.attemptId, id, at(s.T, 1))).toMatchObject({ recorded: true, violations: 1 });
     expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "FULLSCREEN_EXIT", incidentId: id }, at(s.T, 1))).toMatchObject({ recorded: false, violations: 1 });
-    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "FACE_NOT_DETECTED", incidentId: id }, at(s.T, 2))).toMatchObject({ recorded: false, violations: 1 });
-    expect(await events(l.attemptId)).toHaveLength(1);
+    expect(await recordProctoringEvent(l.user, l.attemptId, { eventType: "FACE_NOT_DETECTED", incidentId: id }, at(s.T, 2))).toMatchObject({ recorded: true, outcome: "RECORDED", violations: 1 });
+    expect((await timeline(l.attemptId)).map((e) => [e.eventType, e.violationNumber])).toEqual([
+      ["FOCUS_LOST", 1],
+      ["FACE_NOT_DETECTED", null],
+    ]);
   });
 
   it("only small event details are accepted — never image data", async () => {
@@ -428,7 +449,7 @@ describe("enforcement", () => {
 
 // ===========================================================================
 describe("reading events", () => {
-  it("22/23/24: learners see only their own; examiners only their assigned candidates' attempts; admins any; proctors none", async () => {
+  it("22/23/24: learners see only their own; examiners only their assigned candidates' attempts; admins any; unassigned proctors none", async () => {
     const s = await scenario(BROWSER);
     const a = await s.start(0);
     const b = await s.start(1);
@@ -438,7 +459,8 @@ describe("reading events", () => {
     await expect(listAttemptProctoringEvents(b.user, a.attemptId)).rejects.toBeInstanceOf(NotFoundError);
     expect(await listAttemptProctoringEvents(s.admin, a.attemptId)).toMatchObject([{ eventType: "FOCUS_LOST", violationNumber: 1 }]);
     await expect(listAttemptProctoringEvents(s.admin, "made-up")).rejects.toBeInstanceOf(NotFoundError);
-    await expect(listAttemptProctoringEvents(await createActor(Role.REVIEWER), a.attemptId)).rejects.toBeInstanceOf(ForbiddenError);
+    // A proctor (REVIEWER) who isn't assigned to this attempt can't see that it exists.
+    await expect(listAttemptProctoringEvents(await createActor(Role.REVIEWER), a.attemptId)).rejects.toBeInstanceOf(NotFoundError);
 
     const [assigned, other] = [await createActor(Role.EXAMINER), await createActor(Role.EXAMINER)];
     const candidates = await listCandidates(s.admin, s.assessment.id);

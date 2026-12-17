@@ -1,7 +1,9 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MonitoringEvent } from "@/lib/proctoring/monitoring-events";
 import { createMonitoringBus } from "@/server/realtime/bus";
 import { createPresenceStore, PRESENCE_HEARTBEAT_MS, PRESENCE_OFFLINE_AFTER_MS } from "@/server/realtime/presence";
+import { inProcessTransport } from "@/server/realtime/transport";
 import { createMonitoringStream } from "@/server/realtime/sse";
 
 /*
@@ -28,9 +30,9 @@ const fakeDb = {
   proctoringEvent: { create: write("proctoringEvent") },
 };
 vi.mock("@/server/db", () => ({ db: fakeDb }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
 
-const { recordPresence, leavePresence, presenceOf } = await import("@/server/services/presence");
+const { recordPresence, leavePresence, presenceOf, presencesOf } = await import("@/server/services/presence");
 const { presenceStore } = await import("@/server/realtime/presence");
 const { monitoringBus } = await import("@/server/realtime/bus");
 const { emitMonitoringEvent } = await import("@/server/realtime/publish");
@@ -86,39 +88,39 @@ describe("presence store", () => {
     const events: MonitoringEvent[] = [];
     bus.subscribe("exam-A", (e) => events.push(e));
     bus.subscribe("exam-B", (e) => events.push(e));
-    const store = createPresenceStore({ bus, clock: () => t, forgetAfterMs: 10 * 60_000, ...opts });
+    const store = createPresenceStore({ transport: inProcessTransport(bus), clock: () => t, forgetAfterMs: 10 * 60_000, ...opts });
     const advance = (ms: number) => (t += ms);
     const beat = (attemptId = "att-1", assessmentId = "exam-A", learnerId = "lina", connectionId = CONN) => store.heartbeat({ attemptId, assessmentId, learnerId, connectionId });
     return { store, events, advance, beat, now: () => t };
   }
 
-  it("a heartbeat creates presence; repeated heartbeats update lastSeenAt without a second record", () => {
+  it("a heartbeat creates presence; repeated heartbeats update lastSeenAt without a second record", async () => {
     const { store, advance, beat, now } = setup();
-    expect(store.get("att-1")).toBeNull();
-    expect(beat()).toBe(true);
-    expect(store.get("att-1")).toEqual({ online: true, lastSeenAt: new Date(now()), status: { camera: null, face: null, screen: null } });
+    expect(await store.get("att-1")).toBeNull();
+    expect(await beat()).toBe(true);
+    expect(await store.get("att-1")).toEqual({ online: true, lastSeenAt: new Date(now()), status: { camera: null, face: null, screen: null } });
     advance(PRESENCE_HEARTBEAT_MS);
-    beat();
-    expect(store.get("att-1")!.lastSeenAt).toEqual(new Date(now()));
+    await beat();
+    expect((await store.get("att-1"))!.lastSeenAt).toEqual(new Date(now()));
     expect(store.size()).toBe(1);
     store.clear();
   });
 
-  it("online within the threshold, offline beyond it; one missed heartbeat doesn't make a learner offline", () => {
+  it("online within the threshold, offline beyond it; one missed heartbeat doesn't make a learner offline", async () => {
     const { store, advance, beat } = setup();
-    beat();
+    await beat();
     advance(2 * PRESENCE_HEARTBEAT_MS); // a failed heartbeat in between
-    expect(store.get("att-1")!.online).toBe(true);
+    expect((await store.get("att-1"))!.online).toBe(true);
     advance(PRESENCE_OFFLINE_AFTER_MS - 2 * PRESENCE_HEARTBEAT_MS);
-    expect(store.get("att-1")!.online).toBe(true); // exactly at the threshold
+    expect((await store.get("att-1"))!.online).toBe(true); // exactly at the threshold
     advance(1);
-    expect(store.get("att-1")!.online).toBe(false); // computed when read, even before a sweep
+    expect((await store.get("att-1"))!.online).toBe(false); // computed when read, even before a sweep
     store.clear();
   });
 
-  it("stale records are forgotten after the offline threshold plus a grace period; the sweeper stops when empty", () => {
+  it("stale records are forgotten after the offline threshold plus a grace period; the sweeper stops when empty", async () => {
     const { store, advance, beat } = setup();
-    beat();
+    await beat();
     expect(store.sweeping()).toBe(true);
     advance(PRESENCE_OFFLINE_AFTER_MS + 5 * 60_000);
     store.sweep();
@@ -129,45 +131,45 @@ describe("presence store", () => {
     expect(store.sweeping()).toBe(false);
   });
 
-  it("attempts and assessments are kept apart", () => {
+  it("attempts and assessments are kept apart", async () => {
     const { store, advance, beat } = setup();
-    beat("att-1", "exam-A", "lina");
+    await beat("att-1", "exam-A", "lina");
     advance(PRESENCE_OFFLINE_AFTER_MS);
-    beat("att-2", "exam-A", "leo");
-    beat("att-3", "exam-B", "mia");
+    await beat("att-2", "exam-A", "leo");
+    await beat("att-3", "exam-B", "mia");
     advance(1);
-    expect(store.get("att-1")!.online).toBe(false);
-    expect(store.get("att-2")!.online).toBe(true);
-    expect(store.get("att-3")!.online).toBe(true);
+    expect((await store.get("att-1"))!.online).toBe(false);
+    expect((await store.get("att-2"))!.online).toBe(true);
+    expect((await store.get("att-3"))!.online).toBe(true);
     // A heartbeat claiming another assessment or learner for an existing attempt changes nothing.
-    expect(beat("att-1", "exam-B", "lina")).toBe(false);
-    expect(beat("att-1", "exam-A", "mia")).toBe(false);
-    expect(store.get("att-1")!.online).toBe(false);
+    expect(await beat("att-1", "exam-B", "lina")).toBe(false);
+    expect(await beat("att-1", "exam-A", "mia")).toBe(false);
+    expect((await store.get("att-1"))!.online).toBe(false);
     store.clear();
   });
 
-  it("the number of records is capped", () => {
+  it("the number of records is capped", async () => {
     const { store, beat } = setup({ maxRecords: 2 });
-    expect(beat("att-1")).toBe(true);
-    expect(beat("att-2")).toBe(true);
-    expect(beat("att-3")).toBe(false);
+    expect(await beat("att-1")).toBe(true);
+    expect(await beat("att-2")).toBe(true);
+    expect(await beat("att-3")).toBe(false);
     expect(store.size()).toBe(2);
     store.clear();
   });
 
-  it("first heartbeat publishes LEARNER_ONLINE once; going offline publishes LEARNER_OFFLINE once; coming back publishes ONLINE again", () => {
+  it("first heartbeat publishes LEARNER_ONLINE once; going offline publishes LEARNER_OFFLINE once; coming back publishes ONLINE again", async () => {
     const { store, events, advance, beat } = setup();
-    beat();
+    await beat();
     advance(PRESENCE_HEARTBEAT_MS);
-    beat();
+    await beat();
     advance(PRESENCE_HEARTBEAT_MS);
-    beat();
+    await beat();
     expect(events.map((e) => e.type)).toEqual(["LEARNER_ONLINE"]);
     advance(PRESENCE_OFFLINE_AFTER_MS + 1);
     store.sweep();
     store.sweep();
     expect(events.map((e) => e.type)).toEqual(["LEARNER_ONLINE", "LEARNER_OFFLINE"]);
-    beat(); // reconnect (e.g. after a refresh): the same record, online again
+    await beat(); // reconnect (e.g. after a refresh): the same record, online again
     expect(events.map((e) => e.type)).toEqual(["LEARNER_ONLINE", "LEARNER_OFFLINE", "LEARNER_ONLINE"]);
     expect(store.size()).toBe(1);
     // Identifiers and a time only.
@@ -176,15 +178,15 @@ describe("presence store", () => {
     store.clear();
   });
 
-  it("the page closing makes the learner offline at once, but a stale page can't override a newer one", () => {
+  it("the page closing makes the learner offline at once, but a stale page can't override a newer one", async () => {
     const { store, events, beat } = setup();
-    beat("att-1", "exam-A", "lina", CONN);
-    beat("att-1", "exam-A", "lina", CONN2); // reloaded: a new page
-    store.leave("att-1", CONN); // the old page's "leaving" arrives late
-    expect(store.get("att-1")!.online).toBe(true);
-    store.leave("att-1", CONN2);
-    expect(store.get("att-1")!.online).toBe(false);
-    store.leave("att-1", CONN2); // no second OFFLINE
+    await beat("att-1", "exam-A", "lina", CONN);
+    await beat("att-1", "exam-A", "lina", CONN2); // reloaded: a new page
+    await store.leave("att-1", CONN); // the old page's "leaving" arrives late
+    expect((await store.get("att-1"))!.online).toBe(true);
+    await store.leave("att-1", CONN2);
+    expect((await store.get("att-1"))!.online).toBe(false);
+    await store.leave("att-1", CONN2); // no second OFFLINE
     expect(events.map((e) => e.type)).toEqual(["LEARNER_ONLINE", "LEARNER_OFFLINE"]);
     store.clear();
   });
@@ -193,7 +195,7 @@ describe("presence store", () => {
 describe("learner heartbeat authorization", () => {
   it("a learner can heartbeat their own running attempt; nothing is written to the database", async () => {
     const events = await captured("exam-A", () => recordPresence(learner("lina"), "att-lina", CONN, NOW));
-    expect(presenceStore.get("att-lina")!.online).toBe(true);
+    expect((await presenceStore.get("att-lina"))!.online).toBe(true);
     expect(events.map((e) => [e.type, e.attemptId])).toEqual([["LEARNER_ONLINE", "att-lina"]]);
     expect(writes).toEqual([]); // no proctoring event, violation, timing or lastActivityAt change
   });
@@ -235,14 +237,14 @@ describe("learner heartbeat authorization", () => {
     attempts.length = 0;
     addAttempt("att-extended", "exam-A", "lina", { deadlineAt: new Date("2026-10-22T13:00:00Z"), extensionSeconds: 3 * 3600 }, { status: "ENDED", endAt: new Date("2026-10-22T09:55:00Z") });
     await recordPresence(learner("lina"), "att-extended", CONN, NOW);
-    expect(presenceStore.get("att-extended")!.online).toBe(true);
+    expect((await presenceStore.get("att-extended"))!.online).toBe(true);
   });
 
   it("while the assessment is paused the learner is still connected", async () => {
     attempts.length = 0;
     addAttempt("att-paused", "exam-A", "lina", {}, { status: "PAUSED", pausedAt: new Date("2026-10-22T09:55:00Z") });
     await recordPresence(learner("lina"), "att-paused", CONN, NOW);
-    expect(presenceStore.get("att-paused")!.online).toBe(true);
+    expect((await presenceStore.get("att-paused"))!.online).toBe(true);
   });
 
   it("staff cannot heartbeat; a malformed connection id is refused; nothing is published", async () => {
@@ -260,25 +262,40 @@ describe("learner heartbeat authorization", () => {
   it("leaving: only for the learner's own attempt", async () => {
     await recordPresence(learner("lina"), "att-lina", CONN, NOW);
     await expect(leavePresence(learner("leo"), "att-lina", CONN)).rejects.toBeInstanceOf(NotFoundError);
-    expect(presenceStore.get("att-lina")!.online).toBe(true);
+    expect((await presenceStore.get("att-lina"))!.online).toBe(true);
     const events = await captured("exam-A", () => leavePresence(learner("lina"), "att-lina", CONN));
     expect(events.map((e) => e.type)).toEqual(["LEARNER_OFFLINE"]);
-    expect(presenceStore.get("att-lina")!.online).toBe(false);
+    expect((await presenceStore.get("att-lina"))!.online).toBe(false);
   });
 
   it("a refresh (new page) re-establishes presence on the same record", async () => {
     await recordPresence(learner("lina"), "att-lina", CONN, NOW);
     await leavePresence(learner("lina"), "att-lina", CONN);
     await recordPresence(learner("lina"), "att-lina", CONN2, NOW);
-    expect(presenceStore.get("att-lina")!.online).toBe(true);
+    expect((await presenceStore.get("att-lina"))!.online).toBe(true);
     expect(presenceStore.size()).toBe(1);
   });
 
   it("an attempt that isn't running is never shown online", async () => {
     await recordPresence(learner("lina"), "att-lina", CONN, NOW);
-    expect(presenceOf("att-lina", true).online).toBe(true);
-    expect(presenceOf("att-lina", false).online).toBe(false);
-    expect(presenceOf("att-never-seen", true)).toEqual({ online: false, lastSeenAt: null, status: { camera: null, face: null, screen: null } });
+    expect((await presenceOf("att-lina", true)).online).toBe(true);
+    expect((await presenceOf("att-lina", false)).online).toBe(false);
+    expect(await presenceOf("att-never-seen", true)).toEqual({ online: false, lastSeenAt: null, status: { camera: null, face: null, screen: null } });
+  });
+
+  it("batched read (dashboard): the same answers as one-by-one reads, in one store read", async () => {
+    await recordPresence(learner("lina"), "att-lina", CONN, NOW);
+    const ask = [
+      { id: "att-lina", running: true },
+      { id: "att-lina-ended", running: false },
+      { id: "att-never-seen", running: true },
+    ];
+    const getMany = vi.spyOn(presenceStore, "getMany");
+    const batch = await presencesOf(ask);
+    expect(getMany).toHaveBeenCalledOnce();
+    getMany.mockRestore();
+    for (const a of ask) expect(batch.get(a.id)).toEqual(await presenceOf(a.id, a.running));
+    expect([...batch.keys()]).toEqual(["att-lina", "att-lina-ended", "att-never-seen"]);
   });
 
   it("an attempt ending (submit / auto-submit / terminate) forgets its presence; a lock doesn't", async () => {
@@ -286,8 +303,8 @@ describe("learner heartbeat authorization", () => {
     await recordPresence(learner("leo"), "att-leo", CONN, NOW);
     emitMonitoringEvent("ATTEMPT_SUBMITTED", "exam-A", "att-lina");
     emitMonitoringEvent("ATTEMPT_LOCKED", "exam-A", "att-leo");
-    expect(presenceStore.get("att-lina")).toBeNull();
-    expect(presenceStore.get("att-leo")).not.toBeNull();
+    expect(await presenceStore.get("att-lina")).toBeNull();
+    expect(await presenceStore.get("att-leo")).not.toBeNull();
   });
 });
 
@@ -311,8 +328,8 @@ describe("presence events on the proctor's live stream", () => {
 
   it("reach the stream of the attempt's assessment only, without learner details", async () => {
     const abort = new AbortController();
-    const a = collector(createMonitoringStream({ assessmentId: "exam-A", bus: monitoringBus, signal: abort.signal, recheck: async () => true }));
-    const b = collector(createMonitoringStream({ assessmentId: "exam-B", bus: monitoringBus, signal: abort.signal, recheck: async () => true }));
+    const a = collector(createMonitoringStream({ assessmentId: "exam-A", transport: inProcessTransport(monitoringBus), signal: abort.signal, recheck: async () => true }));
+    const b = collector(createMonitoringStream({ assessmentId: "exam-B", transport: inProcessTransport(monitoringBus), signal: abort.signal, recheck: async () => true }));
     await vi.advanceTimersByTimeAsync(0);
     await recordPresence(learner("lina"), "att-lina", CONN, NOW);
     await vi.advanceTimersByTimeAsync(0);

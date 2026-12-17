@@ -127,6 +127,7 @@ export async function evidenceImage(actor: SessionUser, assessmentId: string, at
   const row = await db.proctoringEvidence.findFirst({ where: { id: evidenceId, attemptId, assessmentId }, select: { storagePath: true, storageDriver: true } });
   if (!row) throw new NotFoundError("Evidence not found.");
   const store = evidenceStorageFor(row.storageDriver);
-  if (store.signedUrl) return { url: await store.signedUrl(row.storagePath, EVIDENCE_URL_SECONDS) };
+  // The URL serves the snapshot as an inline JPEG, whatever metadata the object was stored with.
+  if (store.signedUrl) return { url: await store.signedUrl(row.storagePath, EVIDENCE_URL_SECONDS, { contentType: "image/jpeg", disposition: "inline" }) };
   return { data: await store.get(row.storagePath) };
 }

@@ -25,7 +25,7 @@ async function app() {
   const [{ db }, { resetLearnerPassword }, { AssessmentStatus, Role, UserStatus }] = await Promise.all([
     import("../src/server/db"),
     import("../src/server/services/learner-passwords"),
-    import("../src/generated/prisma/enums"),
+    import("@/generated/prisma/enums"), // the configured database's client (scripts/run-ts.mjs)
   ]);
   return { db, resetLearnerPassword, AssessmentStatus, Role, UserStatus };
 }

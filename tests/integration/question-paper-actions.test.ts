@@ -361,9 +361,10 @@ describe("access control", () => {
       }
     }
 
-    // Learners have no staff session (an exam credential is required), so they are sent to log in.
+    // A learner's own-password session is a real (non-admin) session: refused with /forbidden.
     await signInAs(Role.LEARNER);
-    expect(await redirectOf(actions.createPaperAction({ name: "x", courseId: course.id }))).toBe("/login");
+    expect(await redirectOf(actions.createPaperAction({ name: "x", courseId: course.id }))).toBe("/forbidden");
+    // No session at all: sent to sign in.
     jar.clear();
     expect(await redirectOf(actions.updatePaperAction(id, { name: "x" }))).toBe("/login");
 

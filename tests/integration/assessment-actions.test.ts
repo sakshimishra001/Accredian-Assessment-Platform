@@ -121,9 +121,15 @@ describe("building an assessment", () => {
     expect(revalidatePath).toHaveBeenCalledWith("/admin/assessments");
     expect(revalidatePath).toHaveBeenCalledWith(`/admin/assessments/${id}`);
 
+    // The course is not chosen any more (it follows the batch); a too-short name is still refused.
     expect(await actions.saveAssessmentAction(null, basics(course.id, batch.id, { name: "AI", courseId: "" }))).toMatchObject({
       ok: false,
-      fieldErrors: { name: expect.any(Array), courseId: expect.any(Array) },
+      fieldErrors: { name: expect.any(Array) },
+    });
+    // Neither a batch nor a (legacy) course: the batch is required.
+    expect(await actions.saveAssessmentAction(null, basics("", null))).toMatchObject({
+      ok: false,
+      fieldErrors: { batchId: ["Choose the batch that will take this assessment"] },
     });
     expect(await db.assessment.count()).toBe(1);
   });
@@ -139,14 +145,13 @@ describe("building an assessment", () => {
     expect(await db.assessmentQuestion.count({ where: { assessmentId: id, paperQuestionId: { not: null } } })).toBe(2);
   });
 
-  it("a just-saved paper is selectable at once — no approval; incomplete and other-course papers are refused", async () => {
+  it("a just-saved paper is selectable at once — no approval; incomplete and missing papers are refused; papers aren't course-bound", async () => {
     const { course, batch } = await world();
     const { id } = ok(await actions.saveAssessmentAction(null, basics(course.id, batch.id)));
     const incomplete = await createQuestionPaper(admin, { name: "Incomplete", courseId: course.id });
     await addSection(admin, incomplete.id, { title: "Empty section" });
     const other = await createReadyPaper(admin, (await createCourse()).id, { name: "Other course paper" });
     expect(await actions.saveAssessmentAction(id, { paperId: incomplete.id })).toMatchObject({ ok: false, fieldErrors: { paperId: ["This question paper is incomplete: “Empty section” has no questions."] } });
-    expect(await actions.saveAssessmentAction(id, { paperId: other.id })).toMatchObject({ ok: false, fieldErrors: { paperId: ["This question paper belongs to a different course"] } });
     expect(await actions.saveAssessmentAction(id, { paperId: "missing" })).toMatchObject({ ok: false });
     expect((await db.assessment.findUniqueOrThrow({ where: { id } })).paperId).toBeNull();
     expect(await db.assessmentQuestion.count()).toBe(0);
@@ -157,6 +162,10 @@ describe("building an assessment", () => {
     await addPaperQuestion(admin, s.id, mcqSingle({ text: "Fresh Q" }));
     ok(await actions.saveAssessmentAction(id, { paperId: saved.id }));
     expect(await db.assessmentQuestion.count({ where: { assessmentId: id } })).toBe(1);
+
+    // Any complete paper can be used with any batch: a paper created under another course is accepted.
+    ok(await actions.saveAssessmentAction(id, { paperId: other.id }));
+    expect((await db.assessment.findUniqueOrThrow({ where: { id } })).paperId).toBe(other.id);
   });
 
   it("saves the configuration", async () => {
@@ -208,7 +217,7 @@ describe("building an assessment", () => {
     expect((await db.assessment.findUniqueOrThrow({ where: { id } })).startAt.toISOString()).toBe("2027-02-01T04:00:00.000Z");
   });
 
-  it("selects a real batch; inactive and other-course batches are refused", async () => {
+  it("selects a real batch; inactive batches are refused; the assessment's course follows its batch", async () => {
     const { course } = await world();
     const { id } = ok(await actions.saveAssessmentAction(null, basics(course.id, null)));
     const live = await createBatchWithLearners(course.id, 2);
@@ -219,8 +228,10 @@ describe("building an assessment", () => {
     ok(await actions.saveAssessmentAction(id, { batchId: live.id }));
     expect((await getAssessment(admin, id)).batch).toMatchObject({ id: live.id, learnerCount: 2, isActive: true });
     expect(await actions.saveAssessmentAction(id, { batchId: inactive.id })).toMatchObject({ ok: false, fieldErrors: { batchId: ["This batch is inactive"] } });
-    expect(await actions.saveAssessmentAction(id, { batchId: elsewhere.id })).toMatchObject({ ok: false, fieldErrors: { batchId: ["This batch belongs to a different course"] } });
     expect((await db.assessment.findUniqueOrThrow({ where: { id } })).batchId).toBe(live.id);
+    // A batch of another course is accepted, and the assessment's course follows it.
+    ok(await actions.saveAssessmentAction(id, { batchId: elsewhere.id }));
+    expect(await db.assessment.findUniqueOrThrow({ where: { id } })).toMatchObject({ batchId: elsewhere.id, courseId: elsewhere.courseId });
   });
 
   it("edits an existing draft, and a fresh read returns every saved value", async () => {
@@ -315,23 +326,26 @@ describe("review & publish", () => {
 describe("access control", () => {
   it("only admins can create, edit, publish or change the status of assessments", async () => {
     const { id, course, batch } = await readyDraft();
+    // Thunks, not promises: each action starts only when the loop reaches it, so a failed assertion
+    // can't leave the remaining (already started) actions rejecting unobserved.
     const attempts = () => [
-      actions.saveAssessmentAction(null, basics(course.id, batch.id, { name: "Intruder" })),
-      actions.saveAssessmentAction(id, { name: "Hijacked" }),
-      actions.publishAssessmentAction(id),
-      actions.moveAssessmentToDraftAction(id),
-      actions.archiveAssessmentAction(id),
+      () => actions.saveAssessmentAction(null, basics(course.id, batch.id, { name: "Intruder" })),
+      () => actions.saveAssessmentAction(id, { name: "Hijacked" }),
+      () => actions.publishAssessmentAction(id),
+      () => actions.moveAssessmentToDraftAction(id),
+      () => actions.archiveAssessmentAction(id),
     ];
 
     for (const role of [Role.REVIEWER, Role.EXAMINER]) {
       await signInAs(role);
-      for (const call of attempts()) expect(await redirectOf(call)).toBe("/forbidden");
+      for (const call of attempts()) expect(await redirectOf(call())).toBe("/forbidden");
     }
-    // Learners have no staff session (an exam credential is required), so they are sent to log in.
+    // A learner's own-password session is a real (non-admin) session: refused with /forbidden.
     await signInAs(Role.LEARNER);
-    for (const call of attempts()) expect(await redirectOf(call)).toBe("/login");
+    for (const call of attempts()) expect(await redirectOf(call())).toBe("/forbidden");
+    // No session at all: sent to sign in.
     jar.clear();
-    for (const call of attempts()) expect(await redirectOf(call)).toBe("/login");
+    for (const call of attempts()) expect(await redirectOf(call())).toBe("/login");
 
     expect(await db.assessment.count()).toBe(1);
     expect(await db.assessment.findUniqueOrThrow({ where: { id } })).toMatchObject({ name: "AI for Leaders Final Exam", status: "DRAFT" });

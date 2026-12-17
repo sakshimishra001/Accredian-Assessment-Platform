@@ -1,21 +1,23 @@
 import "dotenv/config";
+import { checkMysqlTestDatabaseUrl, checkTestDatabaseUrl } from "./test-database-guard";
+
+/** Which database this integration run uses: MySQL when the run sets DB_PROVIDER=mysql (vitest.mysql.config.mts). */
+export type IntegrationDatabase = "postgresql" | "mysql";
+
+export function integrationDatabase(env: Record<string, string | undefined> = process.env): IntegrationDatabase {
+  return env.DB_PROVIDER?.trim() === "mysql" ? "mysql" : "postgresql";
+}
 
 /**
- * Returns TEST_DATABASE_URL after checking it cannot be the development database,
- * because integration tests truncate every table.
+ * Returns the test database URL after the shared guard (test-database-guard.ts) has checked that it is
+ * the local assessment_test database — never the development, a hosted or a production database —
+ * because integration tests apply migrations and empty every table.
+ *
+ * - PostgreSQL (vitest.config.mts): TEST_DATABASE_URL, unchanged.
+ * - MySQL (vitest.mysql.config.mts): MYSQL_TEST_DATABASE_URL, the disposable MySQL 8.4 test database.
  */
-export function getTestDatabaseUrl(): string {
-  if (process.env.NODE_ENV === "production") throw new Error("Refusing to run integration tests with NODE_ENV=production.");
-  const testUrl = process.env.TEST_DATABASE_URL;
-  if (!testUrl) {
-    throw new Error("TEST_DATABASE_URL is not set. Add it to .env (see .env.example) to run integration tests.");
-  }
-  const dbName = new URL(testUrl).pathname.replace(/^\//, "");
-  if (!/test/i.test(dbName)) {
-    throw new Error(`Refusing to run integration tests: database "${dbName}" does not look like a test database.`);
-  }
-  if (process.env.DATABASE_URL && new URL(process.env.DATABASE_URL).pathname === new URL(testUrl).pathname) {
-    throw new Error("Refusing to run integration tests: TEST_DATABASE_URL points at the same database as DATABASE_URL.");
-  }
-  return testUrl;
+export function getTestDatabaseUrl(database: IntegrationDatabase = integrationDatabase()): string {
+  const options = { appDatabaseUrl: process.env.DATABASE_URL, nodeEnv: process.env.NODE_ENV };
+  if (database === "mysql") return checkMysqlTestDatabaseUrl(process.env.MYSQL_TEST_DATABASE_URL, options);
+  return checkTestDatabaseUrl(process.env.TEST_DATABASE_URL, options);
 }

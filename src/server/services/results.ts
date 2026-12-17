@@ -8,6 +8,7 @@ import { answerKey } from "@/lib/scoring/objective";
 import { calculateAttemptResult, type AttemptResult, type ResultQuestionInput } from "@/lib/scoring/result";
 import { reopenEvaluationSchema } from "@/lib/validation/evaluation";
 import { AuditAction, recordAudit } from "../audit";
+import { toStringArray } from "@/lib/json-arrays";
 import { forAssessment, type SessionUser } from "../auth/session";
 import { assertAdmin, assertRole } from "../authz";
 import { db, type DbTx } from "../db";
@@ -108,7 +109,7 @@ export function resultInputs(row: ResultAttemptRow): ResultQuestionInput[] {
       negativeMarks: row.assessment.negativeMarking ? aq.negativeMarks.toNumber() : 0,
       section: pq ? { id: pq.section.id, attemptRule: pq.section.attemptRule, attemptCount: pq.section.attemptCount } : null,
       itemKey: pq?.parentId ?? aq.id,
-      response: r ? { selectedOptionIds: r.selectedOptionIds, textAnswer: r.textAnswer, awardedMarks: r.awardedMarks?.toNumber() ?? null, hasFiles: r.attachments.length > 0 } : null,
+      response: r ? { selectedOptionIds: toStringArray(r.selectedOptionIds, "AttemptResponse.selectedOptionIds"), textAnswer: r.textAnswer, awardedMarks: r.awardedMarks?.toNumber() ?? null, hasFiles: r.attachments.length > 0 } : null,
     };
   });
 }
@@ -245,7 +246,7 @@ function learnerView(row: ResultAttemptRow) {
       awarded: qr.awarded,
       outcome: qr.outcome,
       status: statuses[i],
-      yourAnswer: { selectedOptionIds: r?.selectedOptionIds ?? [], textAnswer: r?.textAnswer ?? null, files: (r?.attachments ?? []).map((a) => a.file) },
+      yourAnswer: { selectedOptionIds: r ? toStringArray(r.selectedOptionIds, "AttemptResponse.selectedOptionIds") : [], textAnswer: r?.textAnswer ?? null, files: (r?.attachments ?? []).map((a) => a.file) },
       correctOptionIds: qr.kind === "objective" ? answerKey(snap) : null,
       ...(detail === ResultDetail.FULL_FEEDBACK ? { examinerComment: r?.examinerComment ?? null, explanation: snap.guidance } : {}),
     };
@@ -483,7 +484,7 @@ export function attemptBreakdown(row: ResultAttemptRow) {
         outcome: qr.outcome,
         status: answerStatus(qr),
         needsMarks: needsManualMarks(snap, r?.textAnswer ?? null, r?.attachments.length ?? 0),
-        answer: { selectedOptionIds: r?.selectedOptionIds ?? [], textAnswer: r?.textAnswer ?? null, files: (r?.attachments ?? []).map((a) => a.file) },
+        answer: { selectedOptionIds: r ? toStringArray(r.selectedOptionIds, "AttemptResponse.selectedOptionIds") : [], textAnswer: r?.textAnswer ?? null, files: (r?.attachments ?? []).map((a) => a.file) },
         examinerComment: r?.examinerComment ?? null,
         evaluatedBy: r?.evaluatedBy ?? null,
         evaluatedAt: r?.evaluatedAt ?? null,

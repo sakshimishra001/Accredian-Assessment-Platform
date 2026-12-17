@@ -4,16 +4,25 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { StorageClient } from "@supabase/storage-js";
-import { env } from "../env";
+import { env, STORAGE_DRIVERS, type Env, type StorageDriverName } from "../env";
+import type { GoogleAuth } from "google-auth-library";
+import { GcsStorage } from "./gcs";
 
 /*
  * Storage abstraction. The application stores and reads file bytes only through this interface,
  * using opaque keys it generated itself; PostgreSQL keeps the metadata (see StoredFile). Drivers:
- * a local folder (development), memory (tests) and a private Supabase Storage bucket (production).
+ * a local folder (development), memory (tests), a private Supabase Storage bucket and private Google
+ * Cloud Storage buckets (storage/gcs.ts). New files go to STORAGE_DRIVER; files written earlier are
+ * read from the driver recorded with them, which must be STORAGE_DRIVER or in STORAGE_READ_DRIVERS.
  * Every read goes through the application's own authorization (services/files.ts). No public URLs
- * ever; the one exception to "served by the app" is proctoring evidence with the Supabase driver: a
+ * ever; the one exception to "served by the app" is proctoring evidence with a driver that signs URLs: a
  * short-lived signed URL, created only after the viewer is authorized (services/proctoring-evidence.ts).
  */
+
+export interface SignedUrlOptions {
+  contentType?: string;
+  disposition?: "inline" | "attachment";
+}
 
 export interface StorageProvider {
   /** Driver name stored with each file, so a file is always read back from where it was written. */
@@ -23,16 +32,47 @@ export interface StorageProvider {
   get(key: string): Promise<Buffer>;
   /** Idempotent: deleting a missing object is not an error. */
   delete(key: string): Promise<void>;
-  /** A URL for the object valid for `seconds` (drivers that can; the caller authorizes first). */
-  signedUrl?(key: string, seconds: number): Promise<string>;
+  /**
+   * A URL for the object valid for `seconds` (drivers that can; the caller authorizes first).
+   * `options` sets the type and disposition the URL serves the object with, where the driver can.
+   */
+  signedUrl?(key: string, seconds: number, options?: SignedUrlOptions): Promise<string>;
 }
+
+/**
+ * Direct browser uploads (Task 3.2e; GCS only). The browser PUTs the bytes to a short-lived signed
+ * URL for a *pending* key; the server then checks the object and promotes it, create-only, to the
+ * final key it records. Pending keys never appear in a StoredFile row, so no app route serves them.
+ */
+export interface DirectUploadTarget {
+  url: string;
+  method: "PUT";
+  /** Headers the browser must send exactly (they are part of the signature). */
+  headers: Record<string, string>;
+  expiresAt: string;
+}
+export interface PendingObject {
+  size: number;
+  generation: string;
+}
+export interface DirectUploadStorage extends StorageProvider {
+  /** A signed, create-only PUT URL for a pending key, bound to the content type and size range. */
+  signedUploadUrl(pendingKey: string, options: { contentType: string; maxBytes: number; seconds: number }): Promise<DirectUploadTarget>;
+  /** The pending object's size and generation, or null if there is none. */
+  statPending(pendingKey: string): Promise<PendingObject | null>;
+  /** That exact generation of the pending object's bytes. */
+  getPending(pendingKey: string, generation: string): Promise<Buffer>;
+  /** Copy that exact generation to the final key, create-only (EEXIST if the final key exists), with safe metadata. */
+  promote(pendingKey: string, generation: string, finalKey: string, contentType: string): Promise<void>;
+}
+export const supportsDirectUpload = (p: StorageProvider): p is DirectUploadStorage => "signedUploadUrl" in p && "promote" in p;
 
 /**
  * Keys look like "answer/2026/10/<uuid>.pdf", or for proctoring evidence
  * "proctoring/assessment/<id>/attempt/<id>/camera/<uuid>.jpg" — generated here, never taken from a client.
  */
 const KEY_RE =
-  /^((material|answer)\/\d{4}\/\d{2}\/[0-9a-f-]{36}\.[a-z0-9]{1,8}|proctoring\/assessment\/[A-Za-z0-9_-]{1,64}\/attempt\/[A-Za-z0-9_-]{1,64}\/(camera|screen)\/[0-9a-f-]{36}\.jpg)$/;
+  /^((pending\/)?(material|answer)\/\d{4}\/\d{2}\/[0-9a-f-]{36}\.[a-z0-9]{1,8}|proctoring\/assessment\/[A-Za-z0-9_-]{1,64}\/attempt\/[A-Za-z0-9_-]{1,64}\/(camera|screen)\/[0-9a-f-]{36}\.jpg)$/;
 
 /** Where an evidence snapshot is stored: under its assessment and attempt (ids from the database). */
 export function newEvidenceKey(assessmentId: string, attemptId: string, kind: "camera" | "screen"): string {
@@ -47,8 +87,24 @@ export function newStorageKey(purpose: "material" | "answer", extension: string,
   return key;
 }
 
-function assertKey(key: string) {
+export function assertKey(key: string) {
   if (!KEY_RE.test(key)) throw new Error("Invalid storage key.");
+}
+
+const PENDING = "pending/";
+export const isPendingKey = (key: string) => key.startsWith(PENDING);
+/** The pending key a direct upload is PUT to, and the final key it is promoted to (same random id). */
+export function newDirectUploadKeys(purpose: "material" | "answer", extension: string, now = new Date()) {
+  const finalKey = newStorageKey(purpose, extension, now);
+  const pendingKey = PENDING + finalKey;
+  assertKey(pendingKey);
+  return { pendingKey, finalKey };
+}
+/** The final key for a pending key, after checking both. */
+export function finalKeyFor(pendingKey: string) {
+  assertKey(pendingKey);
+  if (!isPendingKey(pendingKey)) throw new Error("Invalid storage key.");
+  return pendingKey.slice(PENDING.length);
 }
 
 /** Files on a local disk folder. Keys are validated and resolved strictly inside the root. */
@@ -159,46 +215,124 @@ export class SupabaseStorage implements StorageProvider {
   }
 }
 
-let provider: StorageProvider | undefined;
-
-/** The configured storage provider (STORAGE_DRIVER), created once per process. */
-export function storage(): StorageProvider {
-  if (provider) return provider;
-  const e = env();
-  if (e.STORAGE_DRIVER === "memory") provider = new MemoryStorage();
-  else if (e.STORAGE_DRIVER === "supabase") {
-    if (!e.SUPABASE_URL || !e.SUPABASE_SERVICE_ROLE_KEY) throw new Error('STORAGE_DRIVER "supabase" needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.');
-    provider = new SupabaseStorage({ url: e.SUPABASE_URL, serviceRoleKey: e.SUPABASE_SERVICE_ROLE_KEY, bucket: e.SUPABASE_STORAGE_BUCKET });
-  } else provider = new LocalDiskStorage(e.STORAGE_LOCAL_DIR ?? path.join(homedir(), ".accredian-assessment", "storage"));
-  return provider;
-}
-
-let evidenceProvider: StorageProvider | undefined;
+// ---------------------------------------------------------------------------
+// Provider registries (files and proctoring evidence)
+// ---------------------------------------------------------------------------
 
 /**
- * Where proctoring evidence is stored: the configured provider, or with the Supabase driver its own
- * private bucket when SUPABASE_EVIDENCE_BUCKET is set (e.g. "proctoring-evidence").
+ * A file or evidence row names a driver that isn't configured here (not STORAGE_DRIVER nor in
+ * STORAGE_READ_DRIVERS), or an unknown one. Reads fail with this — never by trying another driver.
  */
-export function evidenceStorage(): StorageProvider {
-  if (evidenceProvider) return evidenceProvider;
+export class StorageUnavailableError extends Error {
+  readonly code = "STORAGE_UNAVAILABLE";
+  /** The recorded driver, if it is a known driver name (anything else is reported as "unknown"). */
+  readonly driver: string;
+  constructor(driver: string) {
+    const known = (STORAGE_DRIVERS as readonly string[]).includes(driver) ? driver : "unknown";
+    super(`Storage driver "${known}" is not configured.`);
+    this.driver = known;
+  }
+}
+
+type Kind = "files" | "evidence";
+const registries: Record<Kind, Map<StorageDriverName, StorageProvider>> = { files: new Map(), evidence: new Map() };
+
+/**
+ * One Google auth client per process, shared by the files and evidence GCS providers (one service
+ * account for both buckets), so tokens are exchanged once. Loaded on first GCS use.
+ */
+let gcpAuth: Promise<GoogleAuth> | undefined;
+function sharedGcpAuth(e: Env): Promise<GoogleAuth> {
+  gcpAuth ??= import("./gcp-auth").then(({ createGcpAuth, gcpAuthSettings }) => createGcpAuth(gcpAuthSettings(e)));
+  return gcpAuth;
+}
+
+/** Test helper: forget every created provider and the auth client (after changing the environment). */
+export function resetStorageProvidersForTests() {
+  registries.files.clear();
+  registries.evidence.clear();
+  gcpAuth = undefined;
+}
+
+function gcsProvider(e: Env, bucket: string | undefined): StorageProvider {
+  if (!bucket || !e.GCS_PROJECT_ID) throw new Error('The "gcs" storage driver needs GCS_BUCKET, GCS_EVIDENCE_BUCKET and GCS_PROJECT_ID.');
+  return new GcsStorage({ bucket, projectId: e.GCS_PROJECT_ID, apiEndpoint: e.GCS_API_ENDPOINT, auth: () => sharedGcpAuth(e), assertKey });
+}
+
+function supabaseProvider(e: Env, bucket: string): StorageProvider {
+  if (!e.SUPABASE_URL || !e.SUPABASE_SERVICE_ROLE_KEY) throw new Error('STORAGE_DRIVER "supabase" needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.');
+  return new SupabaseStorage({ url: e.SUPABASE_URL, serviceRoleKey: e.SUPABASE_SERVICE_ROLE_KEY, bucket });
+}
+
+function createFileProvider(driver: StorageDriverName, e: Env): StorageProvider {
+  switch (driver) {
+    case "memory":
+      return new MemoryStorage();
+    case "supabase":
+      return supabaseProvider(e, e.SUPABASE_STORAGE_BUCKET);
+    case "gcs":
+      return gcsProvider(e, e.GCS_BUCKET);
+    case "local":
+      return new LocalDiskStorage(e.STORAGE_LOCAL_DIR ?? path.join(homedir(), ".accredian-assessment", "storage"));
+  }
+}
+
+/**
+ * Evidence: GCS always uses its own bucket (GCS_EVIDENCE_BUCKET); Supabase its own bucket when
+ * SUPABASE_EVIDENCE_BUCKET is set (else the files bucket); local and memory share the files provider.
+ */
+function createEvidenceProvider(driver: StorageDriverName, e: Env): StorageProvider {
+  if (driver === "gcs") return gcsProvider(e, e.GCS_EVIDENCE_BUCKET);
+  if (driver === "supabase" && e.SUPABASE_EVIDENCE_BUCKET && e.SUPABASE_EVIDENCE_BUCKET !== e.SUPABASE_STORAGE_BUCKET) {
+    return supabaseProvider(e, e.SUPABASE_EVIDENCE_BUCKET);
+  }
+  return providerOf("files", driver);
+}
+
+function providerOf(kind: Kind, driver: StorageDriverName): StorageProvider {
+  const registry = registries[kind];
+  let p = registry.get(driver);
+  if (!p) {
+    const e = env();
+    p = kind === "files" ? createFileProvider(driver, e) : createEvidenceProvider(driver, e);
+    registry.set(driver, p);
+  }
+  return p;
+}
+
+/** The provider for a recorded driver, if it is the write driver or a configured read driver. */
+function recordedProvider(kind: Kind, driver: string): StorageProvider {
   const e = env();
-  if (e.STORAGE_DRIVER === "supabase" && e.SUPABASE_EVIDENCE_BUCKET && e.SUPABASE_EVIDENCE_BUCKET !== e.SUPABASE_STORAGE_BUCKET) {
-    if (!e.SUPABASE_URL || !e.SUPABASE_SERVICE_ROLE_KEY) throw new Error('STORAGE_DRIVER "supabase" needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.');
-    evidenceProvider = new SupabaseStorage({ url: e.SUPABASE_URL, serviceRoleKey: e.SUPABASE_SERVICE_ROLE_KEY, bucket: e.SUPABASE_EVIDENCE_BUCKET });
-  } else evidenceProvider = storage();
-  return evidenceProvider;
+  const configured: string[] = [e.STORAGE_DRIVER, ...e.STORAGE_READ_DRIVERS];
+  if (!configured.includes(driver)) throw new StorageUnavailableError(driver);
+  return providerOf(kind, driver as StorageDriverName);
 }
 
-/** The evidence provider an evidence snapshot was written with. */
-export function evidenceStorageFor(driver: string): StorageProvider {
-  const p = evidenceStorage();
-  if (p.name !== driver) throw new Error(`Evidence is stored with "${driver}", but storage is configured as "${p.name}".`);
-  return p;
+/** The provider new files are written to (STORAGE_DRIVER), created once per process. */
+export function storage(): StorageProvider {
+  return providerOf("files", env().STORAGE_DRIVER);
 }
 
-/** The provider a stored file was written with (only the configured one is available). */
-export function storageFor(driver: string): StorageProvider {
+/** The files provider for direct uploads (the write driver), if it signs upload URLs (GCS). */
+export function directUploadStorage(): DirectUploadStorage | null {
   const p = storage();
-  if (p.name !== driver) throw new Error(`File is stored with "${driver}", but storage is configured as "${p.name}".`);
-  return p;
+  return supportsDirectUpload(p) ? p : null;
+}
+
+/** The provider new proctoring evidence is written to (see createEvidenceProvider). */
+export function evidenceStorage(): StorageProvider {
+  return providerOf("evidence", env().STORAGE_DRIVER);
+}
+
+/**
+ * The provider a stored file was written with: the write driver or one of STORAGE_READ_DRIVERS.
+ * Anything else throws StorageUnavailableError — there is no fallback to another provider.
+ */
+export function storageFor(driver: string): StorageProvider {
+  return recordedProvider("files", driver);
+}
+
+/** The evidence provider an evidence snapshot was written with (same rules as storageFor). */
+export function evidenceStorageFor(driver: string): StorageProvider {
+  return recordedProvider("evidence", driver);
 }

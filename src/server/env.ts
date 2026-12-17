@@ -1,4 +1,17 @@
 import { z } from "zod";
+import { DatabaseConfigError, MYSQL_TLS_MODES, mysqlConnectionFromUrl, parseMysqlTlsCa } from "./db-mysql-config";
+import { DATABASE_PROVIDERS } from "./db-provider";
+import { REDIS_KEY_PREFIX_PATTERN } from "./redis/prefix";
+
+/** An absolute https:// URL with a host (no credentials echoed when it isn't). */
+function isHttpsUrl(value: string): boolean {
+  try {
+    const u = new URL(value);
+    return u.protocol === "https:" && u.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
 
 /*
  * Server configuration. Development and tests get safe local defaults; production fails closed:
@@ -9,11 +22,61 @@ import { z } from "zod";
 const minutes = (def: number, max: number) => z.coerce.number().int().min(5).max(max).default(def);
 const hours = (def: number) => z.coerce.number().int().min(1).max(72).default(def);
 
+/** Storage drivers. */
+export const STORAGE_DRIVERS = ["local", "memory", "supabase", "gcs"] as const;
+export type StorageDriverName = (typeof STORAGE_DRIVERS)[number];
+/** Drivers that may be listed in STORAGE_READ_DRIVERS ("memory" holds nothing worth reading back). */
+const READ_DRIVERS = ["local", "supabase", "gcs"] as const;
+const GCS_BUCKET_RE = /^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$/;
+
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
-  DATABASE_URL: z
-    .string({ error: "DATABASE_URL is required. Copy .env.example to .env and set it." })
-    .regex(/^postgres(ql)?:\/\/.+/, "DATABASE_URL must be a postgresql:// connection string"),
+  /**
+   * The database: "postgresql" (default, the current database) or "mysql" (MySQL 8.4). It must match
+   * the Prisma client the app is built with (see docs/implementation/mysql/CLIENT_TOOLING.md).
+   */
+  DB_PROVIDER: z.enum(DATABASE_PROVIDERS).default("postgresql"),
+  /** postgresql://… for PostgreSQL; mysql://user:password@host:3306/database for MySQL (checked below). */
+  DATABASE_URL: z.string({ error: "DATABASE_URL is required. Copy .env.example to .env and set it." }),
+  /**
+   * MySQL only: the most connections this process opens (default 5 per web instance; the worker's
+   * budget is 10). See docs/implementation/phase-3a/DATABASE_CONNECTION_CAPACITY.md.
+   */
+  DB_POOL_MAX: z.coerce.number().int().min(1).max(50).default(5),
+  /**
+   * MySQL only: encryption of the database connection (src/server/db-mysql-config.ts). "off" (default):
+   * no TLS — use only over a private network path. "verify": TLS with the server certificate and host
+   * name checked (required for a database reached over the internet).
+   */
+  MYSQL_TLS: z.enum(MYSQL_TLS_MODES, { error: 'MYSQL_TLS must be "off" or "verify"' }).default("off"),
+  /**
+   * MySQL with MYSQL_TLS=verify only: the database provider's CA certificate (PEM; "\n" escapes are
+   * accepted). Unset: the system's trusted CAs are used.
+   */
+  MYSQL_TLS_CA: z.string().optional(),
+  /**
+   * Reserved for the Cloud SQL Node.js connector with IAM database authentication (not implemented
+   * yet): setting it is refused so nobody assumes it is in use. Until then MySQL connects with DATABASE_URL.
+   */
+  CLOUD_SQL_INSTANCE_CONNECTION_NAME: z.string().optional(),
+
+  /**
+   * Redis (ephemeral: presence, realtime fan-out, rate limiting, derived caches — never the system of
+   * record). "memory" (default): an in-process store, no credentials. "upstash": Upstash Redis over
+   * REST, which needs UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN (checked below).
+   * See docs/implementation/redis/REDIS_FOUNDATION.md.
+   */
+  REDIS_DRIVER: z.enum(["memory", "upstash"]).default("memory"),
+  /** The database's REST URL from the Upstash console (https://…upstash.io). */
+  UPSTASH_REDIS_REST_URL: z.string().optional(),
+  /** The database's REST token from the Upstash console. A secret: never logged or echoed. */
+  UPSTASH_REDIS_REST_TOKEN: z.string().optional(),
+  /** Optional prefix for every key, e.g. "aap:staging", so environments can share one database. */
+  REDIS_KEY_PREFIX: z
+    .string()
+    .regex(REDIS_KEY_PREFIX_PATTERN, "REDIS_KEY_PREFIX must be 1–64 letters, digits, ':', '_' or '-', starting with a letter or digit (e.g. aap:staging)")
+    .refine((v) => !v.endsWith(":"), "REDIS_KEY_PREFIX must not end with ':' (the separator is added)")
+    .optional(),
 
   /** Staff sessions end after this long without a request (default 30 minutes)… */
   STAFF_SESSION_IDLE_MINUTES: minutes(30, 8 * 60),
@@ -26,10 +89,20 @@ const envSchema = z.object({
   RESULTS_ACCESS_DAYS: z.coerce.number().int().min(1).max(365).default(30),
 
   /**
-   * Where uploaded files are kept: "local" (a folder on this machine), "supabase" (a private Supabase
-   * Storage bucket — production) or "memory" (tests).
+   * Where uploaded files are written: "local" (a folder on this machine), "supabase" (a private
+   * Supabase Storage bucket), "gcs" (private Google Cloud Storage buckets) or "memory" (tests).
    */
-  STORAGE_DRIVER: z.enum(["local", "memory", "supabase"]).optional(),
+  STORAGE_DRIVER: z.enum(STORAGE_DRIVERS).optional(),
+  /**
+   * Further drivers files may still be READ from (comma-separated: local, supabase, gcs), e.g.
+   * "supabase" after switching STORAGE_DRIVER to "gcs", or "gcs" after switching back. Each file is
+   * read only from the driver recorded with it; any other driver is unavailable.
+   */
+  STORAGE_READ_DRIVERS: z
+    .string()
+    .transform((v) => v.split(",").map((d) => d.trim()).filter(Boolean))
+    .pipe(z.array(z.enum(READ_DRIVERS, { message: "STORAGE_READ_DRIVERS may list only local, supabase and gcs" })))
+    .optional(),
   /** Folder for the local driver. Defaults to ~/.accredian-assessment/storage outside production. */
   STORAGE_LOCAL_DIR: z.string().min(1).optional(),
   /** Supabase project URL, for the "supabase" storage driver (server-side only; never NEXT_PUBLIC_). */
@@ -49,6 +122,54 @@ const envSchema = z.object({
     .string()
     .regex(/^[a-z0-9][a-z0-9._-]{1,62}$/, "SUPABASE_EVIDENCE_BUCKET must be a bucket name (lower-case letters, digits, '.', '_' or '-')")
     .optional(),
+  /** Private GCS bucket for files ("gcs" driver). */
+  GCS_BUCKET: z.string().regex(GCS_BUCKET_RE, "GCS_BUCKET must be a bucket name (3-63 lower-case letters, digits, '.', '_' or '-')").optional(),
+  /** Separate private GCS bucket for proctoring evidence ("gcs" driver). */
+  GCS_EVIDENCE_BUCKET: z.string().regex(GCS_BUCKET_RE, "GCS_EVIDENCE_BUCKET must be a bucket name (3-63 lower-case letters, digits, '.', '_' or '-')").optional(),
+  /** Google Cloud project of the buckets. Required with "gcs": the SDK must never probe for it. */
+  GCS_PROJECT_ID: z.string().regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, "GCS_PROJECT_ID must be a Google Cloud project id").optional(),
+  /** A local GCS emulator's address (development and tests only; refused in production). */
+  GCS_API_ENDPOINT: z.url("GCS_API_ENDPOINT must be a URL such as http://localhost:4443").optional(),
+  /**
+   * Read by the Google Cloud Storage SDK itself (not by this app): it silently redirects every
+   * storage request to an emulator. Listed here only so production can refuse it.
+   */
+  STORAGE_EMULATOR_HOST: z.string().optional(),
+  /**
+   * How the "gcs" driver authenticates (required with "gcs"; never guessed):
+   * "vercel-oidc" (Vercel Functions: Vercel OIDC token → Workload Identity Federation →
+   * GCP_SERVICE_ACCOUNT_EMAIL) or "adc" (Cloud Run workers: the service's own service account).
+   */
+  GCS_AUTH_MODE: z.enum(["vercel-oidc", "adc"], { message: 'GCS_AUTH_MODE must be "vercel-oidc" or "adc"' }).optional(),
+  /** The workload identity pool provider trusted for Vercel's OIDC tokens ("vercel-oidc"). */
+  GCP_WORKLOAD_IDENTITY_PROVIDER: z
+    .string()
+    .regex(
+      /^projects\/\d{1,20}\/locations\/global\/workloadIdentityPools\/[a-z0-9-]{4,32}\/providers\/[a-z0-9-]{4,32}$/,
+      "GCP_WORKLOAD_IDENTITY_PROVIDER must look like projects/<project number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>",
+    )
+    .optional(),
+  /** The service account the app impersonates for GCS ("vercel-oidc"). */
+  GCP_SERVICE_ACCOUNT_EMAIL: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/, "GCP_SERVICE_ACCOUNT_EMAIL must be a service account email (…@<project>.iam.gserviceaccount.com)")
+    .optional(),
+  /** Read by Google's libraries, not by this app: a credentials file. Listed only so production can refuse it. */
+  GOOGLE_APPLICATION_CREDENTIALS: z.string().optional(),
+  /** Set by Vercel on its deployments ("1"). */
+  VERCEL: z.string().optional(),
+  /**
+   * How learner answer files and course materials are uploaded (Task 3.2e): "proxy" (default; the
+   * file goes through the app, as before) or "direct" (the browser PUTs it to a short-lived signed
+   * GCS URL; needs STORAGE_DRIVER "gcs" and UPLOAD_TICKET_SECRET). The proxied routes keep working
+   * in both modes (the fallback).
+   */
+  UPLOAD_MODE: z.enum(["proxy", "direct"], { message: 'UPLOAD_MODE must be "proxy" or "direct"' }).optional(),
+  /** HMAC key for direct-upload tickets: at least 32 random bytes, hex or base64. */
+  UPLOAD_TICKET_SECRET: z
+    .string()
+    .optional()
+    .refine((v) => v === undefined || decodeSecret(v).length >= 32, "UPLOAD_TICKET_SECRET must be at least 32 random bytes, hex or base64 encoded (see .env.example)"),
   /**
    * Email delivery. "outbox" records every email without sending it (no email service yet);
    * "test" also keeps them in memory for tests. A real provider can be added behind the same interface.
@@ -63,12 +184,81 @@ const envSchema = z.object({
    * throttling and audit) is then read from it. Otherwise the header could be forged.
    */
   TRUST_PROXY: z.enum(["true", "false"]).optional(),
+  /**
+   * Key for the opaque, per-attempt option tokens learners see instead of option ids (HMAC-SHA256).
+   * At least 32 random bytes, hex or base64 encoded. Required in production; elsewhere the exam
+   * refuses to deliver questions until it is set. Never sent to browsers, logged or echoed. Rotating
+   * it invalidates the tokens held by open exam pages: rotate only outside exam windows.
+   */
+  EXAM_OPTION_TOKEN_SECRET: z
+    .string()
+    .optional()
+    .refine((v) => v === undefined || decodeSecret(v).length >= 32, "EXAM_OPTION_TOKEN_SECRET must be at least 32 random bytes, hex or base64 encoded (see .env.example)"),
+}).superRefine((v, ctx) => {
+  // The URL must suit the chosen database (never echoed: it holds the password).
+  if (v.DB_PROVIDER === "postgresql") {
+    if (!/^postgres(ql)?:\/\/.+/.test(v.DATABASE_URL)) ctx.addIssue({ code: "custom", path: ["DATABASE_URL"], message: "DATABASE_URL must be a postgresql:// connection string" });
+  } else {
+    try {
+      mysqlConnectionFromUrl(v.DATABASE_URL);
+    } catch (err) {
+      ctx.addIssue({ code: "custom", path: ["DATABASE_URL"], message: err instanceof DatabaseConfigError ? err.message : "DATABASE_URL is not a valid MySQL connection string" });
+    }
+  }
+  // MySQL TLS settings: refused where they would silently do nothing (never echoed: the CA is not secret,
+  // but it is long and errors name settings only).
+  if (v.MYSQL_TLS === "verify" && v.DB_PROVIDER !== "mysql") {
+    ctx.addIssue({ code: "custom", path: ["MYSQL_TLS"], message: "applies only when DB_PROVIDER is mysql" });
+  }
+  if (v.MYSQL_TLS_CA !== undefined && v.MYSQL_TLS_CA.trim() !== "") {
+    if (v.MYSQL_TLS !== "verify") {
+      ctx.addIssue({ code: "custom", path: ["MYSQL_TLS_CA"], message: "is used only with MYSQL_TLS=verify; set MYSQL_TLS=verify or unset MYSQL_TLS_CA" });
+    } else {
+      try {
+        parseMysqlTlsCa(v.MYSQL_TLS_CA);
+      } catch (err) {
+        ctx.addIssue({ code: "custom", path: ["MYSQL_TLS_CA"], message: err instanceof DatabaseConfigError ? err.message : "MYSQL_TLS_CA is not a valid PEM certificate" });
+      }
+    }
+  }
+  // Upstash needs both settings; neither value is ever echoed (the token is a secret).
+  if (v.REDIS_DRIVER === "upstash") {
+    if (!v.UPSTASH_REDIS_REST_URL?.trim()) {
+      ctx.addIssue({ code: "custom", path: ["UPSTASH_REDIS_REST_URL"], message: 'required when REDIS_DRIVER is "upstash": copy the REST URL from the Upstash console (or set REDIS_DRIVER=memory)' });
+    } else if (!isHttpsUrl(v.UPSTASH_REDIS_REST_URL)) {
+      ctx.addIssue({ code: "custom", path: ["UPSTASH_REDIS_REST_URL"], message: "must be the database's https:// REST URL from the Upstash console" });
+    }
+    if (!v.UPSTASH_REDIS_REST_TOKEN?.trim()) {
+      ctx.addIssue({ code: "custom", path: ["UPSTASH_REDIS_REST_TOKEN"], message: 'required when REDIS_DRIVER is "upstash": copy the REST token from the Upstash console (or set REDIS_DRIVER=memory)' });
+    }
+  }
+  if (v.CLOUD_SQL_INSTANCE_CONNECTION_NAME !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["CLOUD_SQL_INSTANCE_CONNECTION_NAME"],
+      message: "the Cloud SQL connector (IAM authentication) isn't implemented yet; unset it and connect with DATABASE_URL",
+    });
+  }
 });
+
+/**
+ * The bytes of a hex or base64 / base64url encoded secret (an empty buffer when it is neither).
+ * Hex is tried first; base64 decoding accepts both alphabets.
+ */
+export function decodeSecret(value: string): Buffer {
+  const v = value.trim();
+  if (/^(?:[0-9a-fA-F]{2})+$/.test(v)) return Buffer.from(v, "hex");
+  if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(v)) return Buffer.from(v, "base64");
+  return Buffer.alloc(0);
+}
 
 type Raw = z.infer<typeof envSchema>;
 
-export type Env = Omit<Raw, "STORAGE_DRIVER" | "SUPABASE_STORAGE_BUCKET" | "EMAIL_PROVIDER" | "MALWARE_SCANNER" | "APP_URL" | "TRUST_PROXY"> & {
-  STORAGE_DRIVER: "local" | "memory" | "supabase";
+export type Env = Omit<Raw, "STORAGE_DRIVER" | "STORAGE_READ_DRIVERS" | "SUPABASE_STORAGE_BUCKET" | "EMAIL_PROVIDER" | "MALWARE_SCANNER" | "APP_URL" | "TRUST_PROXY" | "UPLOAD_MODE"> & {
+  UPLOAD_MODE: "proxy" | "direct";
+  STORAGE_DRIVER: StorageDriverName;
+  /** Additional read-only drivers (never includes STORAGE_DRIVER itself). */
+  STORAGE_READ_DRIVERS: Exclude<StorageDriverName, "memory">[];
   SUPABASE_STORAGE_BUCKET: string;
   EMAIL_PROVIDER: "outbox" | "test";
   MALWARE_SCANNER: "none" | "test";
@@ -81,7 +271,7 @@ const LOCAL_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$/i;
 /** The private bucket used when SUPABASE_STORAGE_BUCKET isn't set. */
 export const DEFAULT_SUPABASE_BUCKET = "assessment-files";
 
-/** The database name of a postgresql:// URL ("" if it can't be parsed). */
+/** The database name of a postgresql:// or mysql:// URL ("" if it can't be parsed). */
 export function databaseName(url: string): string {
   try {
     return decodeURIComponent(new URL(url).pathname.replace(/^\//, ""));
@@ -92,7 +282,7 @@ export function databaseName(url: string): string {
 
 /** The settings production must set explicitly, with what is wrong about each (never its value). */
 export function productionIssues(raw: Raw): string[] {
-  const issues: string[] = [];
+  const issues: string[] = [...uploadModeIssues(raw)];
   if (/test/i.test(databaseName(raw.DATABASE_URL))) issues.push("DATABASE_URL points at a test database; tests wipe it.");
   if (!raw.APP_URL) issues.push("APP_URL is required in production (the public https:// address of the app).");
   else {
@@ -102,15 +292,22 @@ export function productionIssues(raw: Raw): string[] {
   }
   if (!raw.STORAGE_DRIVER) issues.push("STORAGE_DRIVER is required in production.");
   else if (raw.STORAGE_DRIVER === "memory") issues.push('STORAGE_DRIVER "memory" is for tests only; files would be lost on restart.');
-  else if (raw.STORAGE_DRIVER === "supabase") issues.push(...supabaseStorageIssues(raw, true));
-  else if (!raw.STORAGE_LOCAL_DIR || !/^([a-zA-Z]:[\\/]|\/)/.test(raw.STORAGE_LOCAL_DIR)) {
-    issues.push('STORAGE_LOCAL_DIR must be set to an absolute path when STORAGE_DRIVER is "local" in production.');
+  // The write driver and every read driver must be fully configured.
+  for (const driver of configuredDrivers(raw)) {
+    if (driver === "supabase") issues.push(...supabaseStorageIssues(raw, true));
+    else if (driver === "gcs") issues.push(...gcsStorageIssues(raw), ...gcsProductionIssues(raw));
+    else if (driver === "local" && (!raw.STORAGE_LOCAL_DIR || !/^([a-zA-Z]:[\\/]|\/)/.test(raw.STORAGE_LOCAL_DIR))) {
+      issues.push('STORAGE_LOCAL_DIR must be set to an absolute path when STORAGE_DRIVER is "local" in production.');
+    }
   }
+  if (raw.GCS_API_ENDPOINT) issues.push("GCS_API_ENDPOINT is for a local emulator only and is not allowed in production.");
+  if (raw.STORAGE_EMULATOR_HOST) issues.push("STORAGE_EMULATOR_HOST redirects Google Cloud Storage to an emulator and is not allowed in production.");
   if (!raw.EMAIL_PROVIDER) issues.push('EMAIL_PROVIDER is required in production ("outbox" records emails without sending them).');
   else if (raw.EMAIL_PROVIDER === "test") issues.push('EMAIL_PROVIDER "test" is for tests only.');
   if (!raw.MALWARE_SCANNER) issues.push('MALWARE_SCANNER is required in production ("none" records uploads as not scanned).');
   else if (raw.MALWARE_SCANNER === "test") issues.push('MALWARE_SCANNER "test" is for tests only.');
   if (!raw.TRUST_PROXY) issues.push('TRUST_PROXY is required in production ("true" only behind a proxy that sets X-Forwarded-For).');
+  if (!raw.EXAM_OPTION_TOKEN_SECRET) issues.push("EXAM_OPTION_TOKEN_SECRET is required in production (at least 32 random bytes, hex or base64).");
   return issues;
 }
 
@@ -120,6 +317,46 @@ function supabaseStorageIssues(raw: Raw, production: boolean): string[] {
   if (!raw.SUPABASE_URL) issues.push('SUPABASE_URL is required when STORAGE_DRIVER is "supabase".');
   else if (production && new URL(raw.SUPABASE_URL).protocol !== "https:") issues.push("SUPABASE_URL must use https:// in production.");
   if (!raw.SUPABASE_SERVICE_ROLE_KEY) issues.push('SUPABASE_SERVICE_ROLE_KEY is required when STORAGE_DRIVER is "supabase" (server-side only).');
+  return issues;
+}
+
+/** The write driver (when set) and the read drivers, each once. */
+function configuredDrivers(raw: Raw): StorageDriverName[] {
+  return [...new Set([...(raw.STORAGE_DRIVER ? [raw.STORAGE_DRIVER] : []), ...(raw.STORAGE_READ_DRIVERS ?? [])])];
+}
+
+/** Direct uploads need GCS as the write driver and their own ticket key (never a value in messages). */
+function uploadModeIssues(raw: Raw): string[] {
+  if (raw.UPLOAD_MODE !== "direct") return [];
+  const issues: string[] = [];
+  if (raw.STORAGE_DRIVER !== "gcs") issues.push('UPLOAD_MODE "direct" needs STORAGE_DRIVER "gcs" (only GCS signs upload URLs); use UPLOAD_MODE "proxy" otherwise.');
+  if (!raw.UPLOAD_TICKET_SECRET) issues.push('UPLOAD_TICKET_SECRET is required when UPLOAD_MODE is "direct" (at least 32 random bytes, hex or base64).');
+  return issues;
+}
+
+/** What the "gcs" storage driver is missing (never a value). Credentials come from ADC, never from here. */
+function gcsStorageIssues(raw: Raw): string[] {
+  const issues: string[] = [];
+  if (!raw.GCS_BUCKET) issues.push('GCS_BUCKET is required when the "gcs" storage driver is used.');
+  if (!raw.GCS_EVIDENCE_BUCKET) issues.push('GCS_EVIDENCE_BUCKET is required when the "gcs" storage driver is used (evidence has its own bucket).');
+  else if (raw.GCS_EVIDENCE_BUCKET === raw.GCS_BUCKET) issues.push("GCS_EVIDENCE_BUCKET must be a different bucket from GCS_BUCKET.");
+  if (!raw.GCS_PROJECT_ID) issues.push('GCS_PROJECT_ID is required when the "gcs" storage driver is used.');
+  if (!raw.GCS_AUTH_MODE) issues.push('GCS_AUTH_MODE is required when the "gcs" storage driver is used ("vercel-oidc" on Vercel, "adc" on Cloud Run).');
+  else if (raw.GCS_AUTH_MODE === "vercel-oidc") {
+    if (!raw.GCP_WORKLOAD_IDENTITY_PROVIDER) issues.push('GCP_WORKLOAD_IDENTITY_PROVIDER is required when GCS_AUTH_MODE is "vercel-oidc".');
+    if (!raw.GCP_SERVICE_ACCOUNT_EMAIL) issues.push('GCP_SERVICE_ACCOUNT_EMAIL is required when GCS_AUTH_MODE is "vercel-oidc".');
+  } else if (raw.GCP_WORKLOAD_IDENTITY_PROVIDER || raw.GCP_SERVICE_ACCOUNT_EMAIL) {
+    // Two identities configured at once: refuse rather than pick one.
+    issues.push('GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_SERVICE_ACCOUNT_EMAIL apply only to GCS_AUTH_MODE "vercel-oidc"; remove them with "adc".');
+  }
+  return issues;
+}
+
+/** Production-only credential rules for the "gcs" driver: no key files, and the mode must fit the platform. */
+function gcsProductionIssues(raw: Raw): string[] {
+  const issues: string[] = [];
+  if (raw.GOOGLE_APPLICATION_CREDENTIALS) issues.push("GOOGLE_APPLICATION_CREDENTIALS must not be set in production: GCS uses Workload Identity Federation (Vercel) or the service's own identity (Cloud Run), never a credentials file.");
+  if (raw.GCS_AUTH_MODE === "adc" && raw.VERCEL) issues.push('GCS_AUTH_MODE "adc" does not work on Vercel (no metadata server); use "vercel-oidc".');
   return issues;
 }
 
@@ -138,8 +375,9 @@ export function parseEnv(source: Record<string, string | undefined>): Env {
   // A key that would be inlined into browser bundles must never exist.
   const exposed = Object.keys(source).filter((k) => /^NEXT_PUBLIC_.*(SUPABASE_SERVICE_ROLE|SERVICE_ROLE_KEY)/i.test(k));
   if (exposed.length) throw new Error(`Invalid environment configuration:\n  - ${exposed.join(", ")}: the service-role key must never be a NEXT_PUBLIC_ variable.`);
-  if (raw.STORAGE_DRIVER === "supabase" && raw.NODE_ENV !== "production") {
-    const issues = supabaseStorageIssues(raw, false);
+  if (raw.NODE_ENV !== "production") {
+    const drivers = configuredDrivers(raw);
+    const issues = [...(drivers.includes("supabase") ? supabaseStorageIssues(raw, false) : []), ...(drivers.includes("gcs") ? gcsStorageIssues(raw) : []), ...uploadModeIssues(raw)];
     if (issues.length) throw new Error(`Invalid environment configuration:\n${issues.map((i) => `  - ${i}`).join("\n")}`);
   }
   if (raw.NODE_ENV === "production" && source.NEXT_PHASE !== "phase-production-build") {
@@ -149,11 +387,13 @@ export function parseEnv(source: Record<string, string | undefined>): Env {
   return {
     ...raw,
     STORAGE_DRIVER: raw.STORAGE_DRIVER ?? "local",
+    STORAGE_READ_DRIVERS: [...new Set(raw.STORAGE_READ_DRIVERS ?? [])].filter((d) => d !== (raw.STORAGE_DRIVER ?? "local")),
     SUPABASE_STORAGE_BUCKET: raw.SUPABASE_STORAGE_BUCKET ?? DEFAULT_SUPABASE_BUCKET,
     EMAIL_PROVIDER: raw.EMAIL_PROVIDER ?? "outbox",
     MALWARE_SCANNER: raw.MALWARE_SCANNER ?? "none",
     APP_URL: raw.APP_URL ?? "http://localhost:3000",
     TRUST_PROXY: raw.TRUST_PROXY === "true",
+    UPLOAD_MODE: raw.UPLOAD_MODE ?? "proxy",
   };
 }
 

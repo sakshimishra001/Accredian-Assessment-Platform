@@ -4,6 +4,8 @@ import { Role } from "@/generated/prisma/enums";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { activeFlagSchema, createBatchSchema, updateBatchSchema } from "@/lib/validation/academic";
 import { AuditAction, recordAudit } from "../audit";
+import { insensitive } from "../db-filters";
+import { uniqueViolation } from "./unique-constraint";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin } from "../authz";
 import { db, type DbTx } from "../db";
@@ -21,23 +23,31 @@ const batchSelect = {
   course: { select: { id: true, code: true, name: true, isActive: true } },
 } satisfies Prisma.BatchSelect;
 
-function uniqueTarget(err: unknown): string | null {
-  if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== "P2002") return null;
-  return JSON.stringify(err.meta ?? {});
+/** The batch unique constraint a P2002 error is about (same names on PostgreSQL and MySQL), or null. */
+export function batchUniqueConflict(err: unknown): "code" | "name" | "unknown" | null {
+  const v = uniqueViolation(err);
+  if (!v) return null;
+  if (v.index === "batches_code_key" || (v.fields.length === 1 && v.fields[0] === "code")) return "code";
+  if (v.index === "batches_courseId_name_key" || (v.fields.includes("courseId") && v.fields.includes("name"))) return "name";
+  return "unknown";
 }
 
+const BATCH_CONFLICT_MESSAGE = {
+  code: "A batch with this code already exists.",
+  name: "This course already has a batch with this name.",
+  unknown: "A batch with this code or name already exists.",
+} as const;
+
 function rethrowUnique(err: unknown): never {
-  const target = uniqueTarget(err);
-  if (target !== null) {
-    throw new ConflictError(target.includes("code") ? "A batch with this code already exists." : "This course already has a batch with this name.");
-  }
+  const conflict = batchUniqueConflict(err);
+  if (conflict !== null) throw new ConflictError(BATCH_CONFLICT_MESSAGE[conflict]);
   throw err;
 }
 
 /** Batch names are unique within a course (case-insensitive); codes are unique overall. */
 async function assertBatchUnique(tx: DbTx, courseId: string, values: { name?: string; code?: string | null }, exceptId?: string) {
   const not = exceptId ? { id: { not: exceptId } } : {};
-  if (values.name && (await tx.batch.count({ where: { courseId, name: { equals: values.name, mode: "insensitive" }, ...not } }))) {
+  if (values.name && (await tx.batch.count({ where: { courseId, name: insensitive({ equals: values.name }), ...not } }))) {
     throw new ConflictError("This course already has a batch with this name.");
   }
   if (values.code && (await tx.batch.count({ where: { code: values.code, ...not } }))) {
@@ -105,7 +115,7 @@ export async function listBatches(actor: SessionUser, filters: { courseId?: stri
     where: {
       ...(filters.courseId ? { courseId: filters.courseId } : {}),
       ...(filters.activeOnly ? { isActive: true } : {}),
-      ...(q ? { name: { contains: q, mode: "insensitive" } } : {}),
+      ...(q ? { name: insensitive({ contains: q }) } : {}),
     },
     orderBy: [{ isActive: "desc" }, { createdAt: "desc" }],
     select: { ...batchSelect, _count: { select: { members: true } } },

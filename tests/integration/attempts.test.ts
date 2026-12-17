@@ -22,6 +22,8 @@ import { assignBatchToAssessment } from "@/server/services/candidates";
 import { addPaperGroup, addPaperQuestion, addSection, createQuestionPaper } from "@/server/services/question-papers";
 import { issueExamCredentials, revokeExamCredential } from "@/server/services/exam-credentials";
 import { setLearnerStatus } from "@/server/services/learners";
+import { getAttemptResult } from "@/server/services/results";
+import { learnerOptionToken } from "@/server/security/option-tokens";
 import { assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase, shortAnswer } from "./helpers";
 
 beforeEach(resetDatabase);
@@ -137,17 +139,29 @@ describe("start", () => {
     await expect(startOrResumeAttempt({ ...me, assessmentId: assessment.id }, T0)).rejects.toThrow(/not assigned/);
   });
 
-  it("refuses a revoked or expired credential", async () => {
-    const { admin, examLogin, rahul, priya, T0, assessment, issued } = await scenario();
-    const me = await examLogin(rahul.email);
-    await revokeExamCredential(admin, issued.find((i) => i.learner.id === rahul.id)!.credentialId);
-    await expect(startOrResumeAttempt(me, T0)).rejects.toThrow(/exam password isn’t valid/);
+  it("a revoked or expired credential ends its session (the session is the credential gate)", async () => {
+    // Credentials are enforced by session validation only — startOnce doesn't re-check them — so a
+    // revoked or expired credential must leave the learner with no valid session to start from.
+    const { admin, rahul, priya, T0, assessment, issued } = await scenario();
+    const tokenFor = async (email: string, code: string, now: Date) => {
+      const r = await authenticateExamCredential(email, code, {}, now);
+      if (!r.ok) throw new Error(`exam login failed: ${r.reason}`);
+      return r.token;
+    };
+
+    const rahulIssued = issued.find((i) => i.learner.id === rahul.id)!;
+    const rahulToken = await tokenFor(rahul.email, rahulIssued.code, T0);
+    await expect(validateSessionToken(rahulToken, T0)).resolves.toMatchObject({ id: rahul.id, examCredentialId: rahulIssued.credentialId });
+    await revokeExamCredential(admin, rahulIssued.credentialId);
+    await expect(validateSessionToken(rahulToken, T0)).resolves.toBeNull();
+    expect(await db.session.count({ where: { userId: rahul.id } })).toBe(0);
 
     const priyaCandidate = issued.find((i) => i.learner.id === priya.id)!.candidateId;
-    await issueExamCredentials(admin, assessment.id, { candidateIds: [priyaCandidate], window: { validUntil: at(T0, 10) } });
-    const reissued = await db.examCredential.findFirstOrThrow({ where: { candidateId: priyaCandidate, status: "ACTIVE" } });
-    const priyaSession: SessionUser = { id: priya.id, email: priya.email, name: priya.name, role: Role.LEARNER, assessmentId: assessment.id, examCredentialId: reissued.id };
-    await expect(startOrResumeAttempt(priyaSession, at(T0, 20))).rejects.toThrow(/exam password isn’t valid/);
+    const reissued = (await issueExamCredentials(admin, assessment.id, { candidateIds: [priyaCandidate], window: { validUntil: at(T0, 10) } })).find((i) => i.learner.id === priya.id)!;
+    const priyaToken = await tokenFor(priya.email, reissued.code, T0);
+    await expect(validateSessionToken(priyaToken, at(T0, 5))).resolves.toMatchObject({ id: priya.id });
+    await expect(validateSessionToken(priyaToken, at(T0, 20))).resolves.toBeNull();
+    expect(await db.session.count({ where: { userId: priya.id } })).toBe(0);
     expect(await db.assessmentAttempt.count()).toBe(0);
   });
 
@@ -461,12 +475,18 @@ describe("security", () => {
     expect((await db.assessmentAttempt.findUniqueOrThrow({ where: { id: rv.attempt.id } })).status).toBe("IN_PROGRESS");
   });
 
-  it("an attempt id from another assessment doesn't work even for the same learner", async () => {
-    const { examLogin, rahul, T0, assessment } = await scenario();
+  it("a learner reaches their own attempt from any assessment context, never another learner's", async () => {
+    const { examLogin, rahul, priya, T0, assessment } = await scenario();
     const me = await examLogin(rahul.email);
     const view = await startOrResumeAttempt(me, T0);
-    await expectError(getMyAttempt({ ...me, assessmentId: "another-assessment" }, view.attempt.id, T0), NotFoundError);
     expect(assessment.id).not.toBe("another-assessment");
+    await expect(getMyAttempt({ ...me, assessmentId: "another-assessment" }, view.attempt.id, T0)).resolves.toMatchObject({ attempt: { id: view.attempt.id } });
+    const { assessmentId: _scoped, examCredentialId: _credential, ...ownPassword } = me;
+    await expect(getMyAttempt(ownPassword, view.attempt.id, T0)).resolves.toMatchObject({ attempt: { id: view.attempt.id } });
+
+    const other = await examLogin(priya.email);
+    await expectError(getMyAttempt(other, view.attempt.id, T0), NotFoundError);
+    await expectError(getMyAttempt({ ...other, assessmentId: "another-assessment" }, view.attempt.id, T0), NotFoundError);
   });
 
   it("staff can't act as learners; examiners can't inspect attempts; admins can (read-only)", async () => {
@@ -536,5 +556,255 @@ describe("concurrency", () => {
     const attempt = await db.assessmentAttempt.findUniqueOrThrow({ where: { id: view.attempt.id }, include: { responses: true } });
     expect(attempt.status).toBe("SUBMITTED");
     expect(attempt.responses.every((r) => r.updatedAt <= attempt.updatedAt)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe("question randomisation", () => {
+  type Item = AttemptView["sections"][number]["items"][number];
+  const label = (i: Item) => (i.kind === "group" ? `group:${i.text}` : i.text);
+  /** Each section's items as the learner sees them, by text (a case study as "group:<text>"). */
+  const orderOf = (view: AttemptView) => view.sections.map((s) => s.items.map(label));
+  /** Every question on screen, a case study's parts included, in delivery order. */
+  const allQuestions = (view: AttemptView) => view.sections.flatMap((s) => s.items).flatMap((i) => (i.kind === "group" ? i.children : [i]));
+  const PAPER_ORDER = [
+    ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"],
+    ["B1", "B2", "B3", "B4", "B5", "group:Case"],
+  ];
+
+  /**
+   * A published OBJECTIVE assessment open from +1h: Section A with 8 MCQs; Section B (rule `ruleB`,
+   * default "any 4") with 5 MCQs and a case study of 2 MCQs. T is a moment inside the window.
+   */
+  async function randomScenario(opts: { randomizeQuestions: boolean; learners?: number; ruleB?: { attemptRule: string; attemptCount?: number } }) {
+    const admin = await createActor(Role.ADMIN);
+    const course = await createCourse();
+    const paper = await createQuestionPaper(admin, { name: "Randomised paper", courseId: course.id });
+    const s1 = await addSection(admin, paper.id, { title: "Section A" });
+    for (let i = 1; i <= 8; i++) await addPaperQuestion(admin, s1.id, mcqSingle({ text: `A${i}` }));
+    const s2 = await addSection(admin, paper.id, { title: "Section B", ...(opts.ruleB ?? { attemptRule: "ANY_N", attemptCount: 4 }) });
+    for (let i = 1; i <= 5; i++) await addPaperQuestion(admin, s2.id, mcqSingle({ text: `B${i}` }));
+    const group = await addPaperGroup(admin, s2.id, { groupType: "CASE_STUDY", text: "Case", passage: "Read the case." });
+    await addPaperQuestion(admin, s2.id, mcqSingle({ text: "Case part 1" }), { parentId: group.id });
+    await addPaperQuestion(admin, s2.id, mcqSingle({ text: "Case part 2" }), { parentId: group.id });
+    const batch = await createBatchWithLearners(course.id, opts.learners ?? 1);
+    const startAt = hoursFromNow(1);
+    const assessment = await createAssessment(
+      admin,
+      assessmentInput(course.id, { paperId: paper.id, batchId: batch.id, startAt, endAt: hoursFromNow(4), randomizeQuestions: opts.randomizeQuestions }),
+    );
+    await publishAssessment(admin, assessment.id);
+    await assignBatchToAssessment(admin, assessment.id, batch.id);
+    const issued = await issueExamCredentials(admin, assessment.id);
+    const T = at(startAt, 5);
+    /** Sign learner `i` in (a new session each time) and return the session user. */
+    const signIn = async (i: number, now = T) => {
+      const r = await authenticateExamCredential(issued[i].learner.email, issued[i].code, {}, now);
+      if (!r.ok) throw new Error(r.reason);
+      return (await validateSessionToken(r.token, now))!;
+    };
+    return { admin, assessment, T, signIn };
+  }
+
+  it("shuffles questions within each section per attempt; sections, their questions and rules, and case studies stay intact", async () => {
+    const s = await randomScenario({ randomizeQuestions: true, learners: 4 });
+    const views: AttemptView[] = [];
+    for (let i = 0; i < 4; i++) views.push(await startOrResumeAttempt(await s.signIn(i), s.T));
+
+    for (const view of views) {
+      expect(view.sections.map((x) => [x.title, x.attemptRule, x.attemptCount])).toEqual([
+        ["Section A", "ALL", null],
+        ["Section B", "ANY_N", 4],
+      ]);
+      // The same questions in each section — only their order differs.
+      expect(orderOf(view).map((items) => [...items].sort())).toEqual(PAPER_ORDER.map((items) => [...items].sort()));
+      // The case study moves as one item; its parts keep their own order.
+      const group = view.sections[1].items.find((i) => i.kind === "group");
+      expect(group?.kind === "group" && group.children.map((c) => c.text)).toEqual(["Case part 1", "Case part 2"]);
+      // Numbered in the order shown: 1–14 across sections, the case study's parts n(a), n(b).
+      const items = view.sections.flatMap((x) => x.items);
+      expect(items.map((i) => i.number)).toEqual(items.map((_, k) => String(k + 1)));
+      if (group?.kind === "group") expect(group.children.map((c) => c.number)).toEqual([`${group.number}(a)`, `${group.number}(b)`]);
+    }
+    // Actually shuffled: not everyone sees the paper order, and learners don't all share one order.
+    // (With 8! × 6! possible orders per attempt, a false failure is vanishingly unlikely.)
+    const orders = views.map((v) => JSON.stringify(orderOf(v)));
+    expect(orders.every((o) => o === JSON.stringify(PAPER_ORDER))).toBe(false);
+    expect(new Set(orders).size).toBeGreaterThan(1);
+  });
+
+  it("keeps the attempt's order on refresh and on re-entry from a new sign-in", async () => {
+    const s = await randomScenario({ randomizeQuestions: true });
+    const me = await s.signIn(0);
+    const first = await startOrResumeAttempt(me, s.T);
+    const layout = (v: AttemptView) =>
+      v.sections.map((x) => x.items.map((i) => (i.kind === "group" ? [i.number, i.id, i.children.map((c) => [c.number, c.assessmentQuestionId])] : [i.number, i.assessmentQuestionId])));
+
+    const refreshed = await getMyAttempt(me, first.attempt.id, at(s.T, 2));
+    expect(layout(refreshed)).toEqual(layout(first));
+
+    const again = await startOrResumeAttempt(await s.signIn(0, at(s.T, 5)), at(s.T, 5));
+    expect(again.attempt.id).toBe(first.attempt.id);
+    expect(layout(again)).toEqual(layout(first));
+  });
+
+  it("answers stay with their questions: saved and submitted by question id and scored against the right key", async () => {
+    const s = await randomScenario({ randomizeQuestions: true, ruleB: { attemptRule: "ALL" } });
+    const me = await s.signIn(0);
+    const view = await startOrResumeAttempt(me, s.T);
+    const shown = allQuestions(view);
+    expect(shown).toHaveLength(15);
+
+    const keys = await db.assessmentQuestion.findMany({ where: { assessmentId: s.assessment.id }, select: { id: true, snapshot: true } });
+    const optionsOf = new Map(
+      keys.map((k) => {
+        const options = (k.snapshot as unknown as { options: { id: string; isCorrect: boolean }[] }).options;
+        const token = (optionId: string) => learnerOptionToken(view.attempt.id, k.id, optionId);
+        return [k.id, { right: token(options.find((o) => o.isCorrect)!.id), wrong: token(options.find((o) => !o.isCorrect)!.id) }] as const;
+      }),
+    );
+    // The first two questions on screen get a wrong answer, every other one the right answer.
+    const chosen = shown.map((q, i) => ({ assessmentQuestionId: q.assessmentQuestionId, selectedOptionIds: [i < 2 ? optionsOf.get(q.assessmentQuestionId)!.wrong : optionsOf.get(q.assessmentQuestionId)!.right] }));
+    await saveResponses(me, view.attempt.id, { responses: chosen.slice(0, 8) }, at(s.T, 1));
+    await submitAttempt(me, view.attempt.id, { responses: chosen.slice(8) }, at(s.T, 2));
+
+    const stored = await db.attemptResponse.findMany({ where: { attemptId: view.attempt.id }, select: { assessmentQuestionId: true, selectedOptionIds: true } });
+    // Stored as option ids; shown here as the tokens the learner sent.
+    expect(new Map(stored.map((r) => [r.assessmentQuestionId, r.selectedOptionIds.map((id) => learnerOptionToken(view.attempt.id, r.assessmentQuestionId, id))]))).toEqual(
+      new Map(chosen.map((c) => [c.assessmentQuestionId, c.selectedOptionIds])),
+    );
+    // 13 right × 2 marks − 2 wrong × 0.5 negative marks.
+    const { result } = await getAttemptResult(s.admin, view.attempt.id);
+    expect(result).toMatchObject({ obtained: 25, counts: expect.objectContaining({ correct: 13, incorrect: 2 }) });
+  });
+
+  it("without randomisation every attempt keeps the paper order and numbering", async () => {
+    const s = await randomScenario({ randomizeQuestions: false, learners: 3 });
+    for (let i = 0; i < 3; i++) {
+      const view = await startOrResumeAttempt(await s.signIn(i), s.T);
+      expect(orderOf(view)).toEqual(PAPER_ORDER);
+      expect(view.sections.flatMap((x) => x.items).map((item) => item.number)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14"]);
+      const group = view.sections[1].items[5];
+      expect(group.kind === "group" && group.children.map((c) => [c.number, c.text])).toEqual([
+        ["14(a)", "Case part 1"],
+        ["14(b)", "Case part 2"],
+      ]);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe("option randomisation", () => {
+  const five = (correct: number[]) => ["o1", "o2", "o3", "o4", "o5"].map((text, i) => ({ text, isCorrect: correct.includes(i) }));
+  /** Every question on screen, a case study's parts included, by text. */
+  const byText = (view: AttemptView) =>
+    Object.fromEntries(view.sections.flatMap((s) => s.items).flatMap((i) => (i.kind === "group" ? i.children : [i])).map((q) => [q.text, q])) as Record<string, ExamQuestion>;
+  /** Each multiple-choice / true-false question's option order on screen, by option text. */
+  const optionOrder = (view: AttemptView) => Object.fromEntries(Object.values(byText(view)).filter((q) => q.options.length).map((q) => [q.text, q.options.map((o) => o.text)]));
+  const PAPER_ORDER = { S1: ["o1", "o2", "o3", "o4", "o5"], S2: ["o1", "o2", "o3", "o4", "o5"], S3: ["o1", "o2", "o3", "o4", "o5"], Multi: ["o1", "o2", "o3", "o4", "o5"], TF: ["True", "False"], "Case MCQ": ["o1", "o2", "o3", "o4", "o5"] };
+
+  /**
+   * A published OBJECTIVE assessment: S1–S3 (single answer, 5 options, the 2nd correct), "Multi"
+   * (multiple answers, 5 options, the 1st and 4th correct), "TF" (true / false, True correct) and a
+   * case study with "Case MCQ" (5 options, the 5th correct). MCQs: 2 marks, −0.5 for a wrong answer;
+   * true / false: 1 mark.
+   */
+  async function optionScenario(opts: { randomizeOptions: boolean; randomizeQuestions?: boolean; learners?: number }) {
+    const admin = await createActor(Role.ADMIN);
+    const course = await createCourse();
+    const paper = await createQuestionPaper(admin, { name: "Options paper", courseId: course.id });
+    const section = await addSection(admin, paper.id, { title: "Section A" });
+    for (const text of ["S1", "S2", "S3"]) await addPaperQuestion(admin, section.id, mcqSingle({ text, options: five([1]) }));
+    await addPaperQuestion(admin, section.id, mcqSingle({ text: "Multi", type: "MCQ_MULTI", options: five([0, 3]) }));
+    await addPaperQuestion(admin, section.id, mcqSingle({ text: "TF", type: "TRUE_FALSE", marks: 1, negativeMarks: 0, options: [{ text: "True", isCorrect: true }, { text: "False", isCorrect: false }] }));
+    const group = await addPaperGroup(admin, section.id, { groupType: "CASE_STUDY", text: "Case", passage: "Read the case." });
+    await addPaperQuestion(admin, section.id, mcqSingle({ text: "Case MCQ", options: five([4]) }), { parentId: group.id });
+    const batch = await createBatchWithLearners(course.id, opts.learners ?? 1);
+    const startAt = hoursFromNow(1);
+    const assessment = await createAssessment(
+      admin,
+      assessmentInput(course.id, { paperId: paper.id, batchId: batch.id, startAt, endAt: hoursFromNow(4), randomizeOptions: opts.randomizeOptions, randomizeQuestions: opts.randomizeQuestions ?? false }),
+    );
+    await publishAssessment(admin, assessment.id);
+    await assignBatchToAssessment(admin, assessment.id, batch.id);
+    const issued = await issueExamCredentials(admin, assessment.id);
+    const T = at(startAt, 5);
+    const signIn = async (i: number, now = T) => {
+      const r = await authenticateExamCredential(issued[i].learner.email, issued[i].code, {}, now);
+      if (!r.ok) throw new Error(r.reason);
+      return (await validateSessionToken(r.token, now))!;
+    };
+    /** The answer key from the frozen snapshots, as the attempt's option tokens: assessment question id → correct option tokens. */
+    const keyOf = async (attemptId: string) =>
+      new Map(
+        (await db.assessmentQuestion.findMany({ where: { assessmentId: assessment.id }, select: { id: true, snapshot: true } })).map((q) => [
+          q.id,
+          (q.snapshot as unknown as { options: { id: string; isCorrect: boolean }[] }).options.filter((o) => o.isCorrect).map((o) => learnerOptionToken(attemptId, q.id, o.id)),
+        ]),
+      );
+    return { admin, assessment, T, signIn, keyOf };
+  }
+
+  it("disabled: every attempt shows the options in paper order", async () => {
+    const s = await optionScenario({ randomizeOptions: false, learners: 3 });
+    for (let i = 0; i < 3; i++) expect(optionOrder(await startOrResumeAttempt(await s.signIn(i), s.T))).toEqual(PAPER_ORDER);
+  });
+
+  it("enabled: multiple-choice options are shuffled per attempt; true / false keeps its order; nothing correct is revealed", async () => {
+    const s = await optionScenario({ randomizeOptions: true, learners: 4 });
+    const views: AttemptView[] = [];
+    for (let i = 0; i < 4; i++) views.push(await startOrResumeAttempt(await s.signIn(i), s.T));
+    for (const view of views) {
+      const order = optionOrder(view);
+      expect(order.TF).toEqual(["True", "False"]);
+      // The same options, only reordered (and the same ids as in the paper's snapshot).
+      for (const text of ["S1", "S2", "S3", "Multi", "Case MCQ"]) expect([...order[text]].sort()).toEqual(PAPER_ORDER.S1);
+      const json = JSON.stringify(view);
+      expect(json).not.toContain("isCorrect");
+      expect(json).not.toContain("position");
+    }
+    // Shuffled: not every attempt shows the paper order, and attempts don't all share one order.
+    // (5! orders for each of 5 questions: a false failure is vanishingly unlikely.)
+    const orders = views.map((v) => JSON.stringify(optionOrder(v)));
+    expect(orders.every((o) => o === JSON.stringify(PAPER_ORDER))).toBe(false);
+    expect(new Set(orders).size).toBeGreaterThan(1);
+  });
+
+  it("enabled: the order is stable for the attempt — refresh, a new sign-in, and with question randomisation too", async () => {
+    const s = await optionScenario({ randomizeOptions: true, randomizeQuestions: true });
+    const me = await s.signIn(0);
+    const first = await startOrResumeAttempt(me, s.T);
+    const ids = (v: AttemptView) => Object.fromEntries(Object.values(byText(v)).map((q) => [q.assessmentQuestionId, q.options.map((o) => o.id)]));
+    expect(ids(await getMyAttempt(me, first.attempt.id, at(s.T, 2)))).toEqual(ids(first));
+    const again = await startOrResumeAttempt(await s.signIn(0, at(s.T, 4)), at(s.T, 4));
+    expect(again.attempt.id).toBe(first.attempt.id);
+    expect(ids(again)).toEqual(ids(first));
+  });
+
+  it("enabled: answers chosen from shuffled options keep their meaning — restored after a refresh and scored correctly", async () => {
+    const s = await optionScenario({ randomizeOptions: true });
+    const me = await s.signIn(0);
+    const view = await startOrResumeAttempt(me, s.T);
+    const q = byText(view);
+    const key = await s.keyOf(view.attempt.id);
+    const right = (text: string) => ({ assessmentQuestionId: q[text].assessmentQuestionId, selectedOptionIds: key.get(q[text].assessmentQuestionId)! });
+    // S1 answered wrongly: the first option shown that isn't correct.
+    const wrongS1 = q.S1.options.find((o) => !key.get(q.S1.assessmentQuestionId)!.includes(o.id))!.id;
+    const answers = [{ assessmentQuestionId: q.S1.assessmentQuestionId, selectedOptionIds: [wrongS1] }, right("S2"), right("S3"), right("Multi"), right("TF"), right("Case MCQ")];
+    await saveResponses(me, view.attempt.id, { responses: answers.slice(0, 3) }, at(s.T, 1));
+
+    // Refresh: the saved selections come back by option id, and those ids are among the options shown.
+    const reloaded = await getMyAttempt(me, view.attempt.id, at(s.T, 2));
+    const restored = new Map(reloaded.responses.map((r) => [r.assessmentQuestionId, r.selectedOptionIds]));
+    for (const a of answers.slice(0, 3)) {
+      expect(restored.get(a.assessmentQuestionId)).toEqual(a.selectedOptionIds);
+      const shown = byText(reloaded)[Object.keys(q).find((t) => q[t].assessmentQuestionId === a.assessmentQuestionId)!].options.map((o) => o.id);
+      expect(a.selectedOptionIds.every((id) => shown.includes(id))).toBe(true);
+    }
+
+    await submitAttempt(me, view.attempt.id, { responses: answers.slice(3) }, at(s.T, 3));
+    // 5 right (S2, S3, Multi, Case MCQ: 2 marks each; TF: 1) − 0.5 for S1.
+    const { result } = await getAttemptResult(s.admin, view.attempt.id);
+    expect(result).toMatchObject({ obtained: 8.5, counts: expect.objectContaining({ correct: 5, incorrect: 1 }) });
   });
 });

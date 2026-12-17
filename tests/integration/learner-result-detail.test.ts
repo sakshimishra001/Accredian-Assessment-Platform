@@ -14,6 +14,7 @@ import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { readFile, uploadAnswerFile } from "@/server/services/files";
 import { getAttemptResult, getMyResult, getMyResults, listAssessmentResults } from "@/server/services/results";
 import { assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase, shortAnswer } from "./helpers";
+import { learnerOptionToken } from "@/server/security/option-tokens";
 
 /*
  * D1 — the learner's detailed result: who sat it and when, the server's marks, and a question-wise
@@ -184,9 +185,13 @@ describe("learner detailed result (service)", () => {
       ["5", "Applied <ML>", "PARTIALLY_CORRECT", 6, 10],
     ]);
     // 9: objective — the learner's selection and the correct option(s).
-    expect(q[0]).toMatchObject({ text: "Which metric uses TP and FN?", yourAnswer: { selectedOptionIds: [a.single.options[1].id] }, correctOptionIds: [a.single.options[1].id] });
-    expect(q[1].yourAnswer.selectedOptionIds).toEqual([a.multi.options[0].id]);
-    expect(q[1].correctOptionIds).toEqual(expect.arrayContaining([a.multi.options[0].id, a.multi.options[1].id]));
+    // The result page shows option ids (paper order); compared as the tokens the exam showed this attempt.
+    const asShown = (question: { assessmentQuestionId: string }, ids: string[]) => ids.map((id) => learnerOptionToken(a.attemptId, question.assessmentQuestionId, id));
+    expect(q[0]).toMatchObject({ text: "Which metric uses TP and FN?" });
+    expect(asShown(a.single, q[0].yourAnswer.selectedOptionIds)).toEqual([a.single.options[1].id]);
+    expect(asShown(a.single, q[0].correctOptionIds!)).toEqual([a.single.options[1].id]);
+    expect(asShown(a.multi, q[1].yourAnswer.selectedOptionIds)).toEqual([a.multi.options[0].id]);
+    expect(asShown(a.multi, q[1].correctOptionIds!)).toEqual(expect.arrayContaining([a.multi.options[0].id, a.multi.options[1].id]));
     // 10/11/12: written answers exactly as saved, examiner feedback and the uploaded file's details.
     expect(q[3]).toMatchObject({ yourAnswer: { textAnswer: "Share of actual positives found.", files: [] }, examinerComment: "Precise <b>definition</b>", explanation: "TP / (TP + FN)", correctOptionIds: null });
     expect(q[4].yourAnswer.textAnswer).toBe(a.longAnswer);
@@ -209,7 +214,7 @@ describe("learner detailed result (service)", () => {
     const a2 = await takeA(s2);
     await s2.publish();
     const r2 = await getMyResult(a2.me, a2.attemptId, at(s2.endAt, 11));
-    expect(r2.result?.questions?.[0].correctOptionIds).toEqual([a2.single.options[1].id]);
+    expect(r2.result!.questions![0].correctOptionIds!.map((id) => learnerOptionToken(a2.attemptId, a2.single.assessmentQuestionId, id))).toEqual([a2.single.options[1].id]);
     expect(JSON.stringify(r2)).not.toContain("Precise");
     expect(r2.result?.questions?.[3]).not.toHaveProperty("examinerComment");
   });

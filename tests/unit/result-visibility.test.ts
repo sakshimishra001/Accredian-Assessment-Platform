@@ -1,3 +1,4 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { describe, expect, it, vi } from "vitest";
 import type { QuestionSnapshot } from "@/lib/questions/snapshot";
 
@@ -10,7 +11,7 @@ import type { QuestionSnapshot } from "@/lib/questions/snapshot";
  */
 
 vi.mock("@/server/db", () => ({ db: {} }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
 const { resultOf, learnerResultState } = await import("@/server/services/results");
 
 const dec = (n: number) => ({ toNumber: () => n });

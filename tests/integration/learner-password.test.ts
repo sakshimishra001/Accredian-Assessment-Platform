@@ -11,6 +11,7 @@ import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { getLearnerLandingPath, listMyAssessments } from "@/server/services/learner-home";
 import { issueLearnerPasswords } from "@/server/services/learner-passwords";
 import { assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, createUser, hoursFromNow, resetDatabase, TEST_PASSWORD } from "./helpers";
+import { learnerOptionToken } from "@/server/security/option-tokens";
 
 /*
  * One persistent password per learner (User.passwordHash) for all their assigned assessments;
@@ -217,8 +218,10 @@ describe("unchanged", () => {
     const user = (await validateSessionToken(r.ok ? r.token : null, T))!;
     const view = await startOrResumeAttempt(forAssessment(user, a.id), T);
     expect(view.assessment).toMatchObject({ focusMonitoring: { maxViolations: 2, action: "TERMINATE" }, camera: { maxViolations: 2, action: "TERMINATE" } });
-    expect(await recordProctoringEvent(user, view.attempt.id, { eventType: "CAMERA_DISABLED", incidentId: "incident-aaaa-1" }, at(T, 1))).toMatchObject({ recorded: true, outcome: "WARNING", violations: 1 });
-    expect(await recordProctoringEvent(user, view.attempt.id, { eventType: "FOCUS_LOST", incidentId: "incident-aaaa-2" }, at(T, 2))).toMatchObject({ recorded: true, outcome: "TERMINATED", violations: 2 });
+    // Camera events are notices (recorded, not counted); focus losses count and are enforced.
+    expect(await recordProctoringEvent(user, view.attempt.id, { eventType: "CAMERA_DISABLED", incidentId: "incident-aaaa-1" }, at(T, 1))).toMatchObject({ recorded: true, outcome: "RECORDED", violations: 0 });
+    expect(await recordProctoringEvent(user, view.attempt.id, { eventType: "FOCUS_LOST", incidentId: "incident-aaaa-2" }, at(T, 2))).toMatchObject({ recorded: true, outcome: "WARNING", violations: 1 });
+    expect(await recordProctoringEvent(user, view.attempt.id, { eventType: "FOCUS_LOST", incidentId: "incident-aaaa-3" }, at(T, 3))).toMatchObject({ recorded: true, outcome: "TERMINATED", violations: 2 });
   });
 });
 
@@ -240,7 +243,7 @@ describe("regression: legacy exam-password session taking another assigned asses
     expect(await saveResponses(session, view.attempt.id, { responses: [{ assessmentQuestionId: q.assessmentQuestionId, selectedOptionIds: [q.options[0].id], clientSeq: 1 }] }, at(w.T, 1))).toMatchObject({ saved: 1 });
     expect(await getMyAttemptClock(session, view.attempt.id, at(w.T, 1))).toMatchObject({ status: "IN_PROGRESS" });
     const saved = await db.attemptResponse.findFirstOrThrow({ where: { attemptId: view.attempt.id } });
-    expect(saved).toMatchObject({ assessmentId: w.y.id, selectedOptionIds: [q.options[0].id] });
+    expect({ ...saved, selectedOptionIds: saved.selectedOptionIds.map((id) => learnerOptionToken(view.attempt.id, saved.assessmentQuestionId, id)) }).toMatchObject({ assessmentId: w.y.id, selectedOptionIds: [q.options[0].id] });
 
     // Refresh: the same attempt, with the saved answer.
     const again = await startOrResumeAttempt(forAssessment(session, w.y.id), at(w.T, 2));

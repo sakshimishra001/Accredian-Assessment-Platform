@@ -217,8 +217,9 @@ describe("authorization", () => {
     jar.clear();
     await signInAs(role);
 
-    // Staff roles are bounced to /forbidden; a learner session without an exam credential is no session at all (/login).
-    const expected = role === Role.LEARNER ? "/login" : "/forbidden";
+    // Every signed-in non-admin is bounced to /forbidden — including a learner, whose own-password
+    // session is a real session (it just isn't an admin one).
+    const expected = "/forbidden";
     for (const attempt of [
       () => actions.createCourseAction({ code: "HACK", name: "Hacked" }),
       () => actions.updateCourseAction(courseId, { name: "Hacked" }),

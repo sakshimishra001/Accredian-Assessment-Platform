@@ -15,6 +15,7 @@ import { uploadAnswerFile } from "@/server/services/files";
 import { getMyResult, listAssessmentResults } from "@/server/services/results";
 import { MemoryStorage, storage } from "@/server/storage";
 import { assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, createUser, hoursFromNow, mcqSingle, resetDatabase, shortAnswer } from "./helpers";
+import { learnerOptionToken } from "@/server/security/option-tokens";
 
 /* Administrator termination of exam attempts, against assessment_test (explicit clocks throughout). */
 
@@ -109,7 +110,8 @@ describe("terminating one attempt", () => {
     expect(after).toMatchObject({ status: "TERMINATED", terminatedAt: at(T, 10), terminatedById: admin.id, terminationReason: REASON, submittedAt: null, startedAt: before.startedAt, attemptNumber: 1 });
     // Answers and the uploaded file are untouched.
     const responses = await db.attemptResponse.findMany({ where: { attemptId: l.attemptId }, include: { attachments: { include: { file: true } } } });
-    expect(responses.map((r) => r.textAnswer ?? r.selectedOptionIds[0]).sort()).toEqual([l.mcq.options[0].id, "My analysis"].sort());
+    // Option ids as stored, compared as the attempt's tokens the learner saw.
+    expect(responses.map((r) => r.textAnswer ?? learnerOptionToken(l.attemptId, r.assessmentQuestionId, r.selectedOptionIds[0])).sort()).toEqual([l.mcq.options[0].id, "My analysis"].sort());
     const file = responses.flatMap((r) => r.attachments)[0].file;
     expect(file).toMatchObject({ fileName: "work.csv", sizeBytes: CSV.length });
     expect(store.keys()).toContain(file.storageKey);

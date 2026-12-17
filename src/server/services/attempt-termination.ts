@@ -1,5 +1,5 @@
 import "server-only";
-import { emitMonitoringEvent, transaction } from "../realtime/publish";
+import { emitMonitoringEvent, retryableTransaction } from "../realtime/publish";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptStatus } from "@/generated/prisma/enums";
@@ -8,6 +8,7 @@ import { AuditAction, recordAudit } from "../audit";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin } from "../authz";
 import { db } from "../db";
+import { sqlDialect } from "../sql-dialect";
 import { closeExpiredAttempts } from "./attempts";
 import { assertCanProctor } from "./proctor-assignments";
 
@@ -61,7 +62,7 @@ export async function terminateAttempt(actor: SessionUser, input: { assessmentId
   if (attempt.status !== AttemptStatus.IN_PROGRESS) throw new ConflictError(`This attempt ${STATUS_WORD[attempt.status] ?? "isn’t in progress"}.`);
   await closeExpiredAttempts(now, input.assessmentId);
 
-  return transaction(async (tx) => {
+  return retryableTransaction("attempt.terminate", async (tx) => {
     const { count } = await tx.assessmentAttempt.updateMany({
       where: { id: attempt.id, assessmentId: input.assessmentId, status: AttemptStatus.IN_PROGRESS },
       data: { status: AttemptStatus.TERMINATED, terminatedAt: now, terminatedById: actor.id, terminationReason: reason },
@@ -98,12 +99,8 @@ export async function terminateAllActiveAttempts(actor: SessionUser, input: { as
   await closeExpiredAttempts(now, input.assessmentId);
   const operationId = randomUUID();
 
-  return transaction(async (tx) => {
-    const terminated = await tx.$queryRaw<{ id: string; candidateId: string; learnerId: string }[]>`
-      UPDATE "assessment_attempts"
-         SET "status" = 'TERMINATED', "terminatedAt" = ${now}, "terminatedById" = ${actor.id}, "terminationReason" = ${reason}, "updatedAt" = ${now}
-       WHERE "assessmentId" = ${input.assessmentId} AND "status" = 'IN_PROGRESS'
-      RETURNING "id", "candidateId", "learnerId"`;
+  return retryableTransaction("attempt.terminate_all", async (tx) => {
+    const terminated = await sqlDialect.terminateRunningAttempts(tx, { assessmentId: input.assessmentId, now, actorId: actor.id, reason });
     for (const t of terminated) emitMonitoringEvent("ATTEMPT_TERMINATED", input.assessmentId, t.id, now);
     await recordAudit(
       {

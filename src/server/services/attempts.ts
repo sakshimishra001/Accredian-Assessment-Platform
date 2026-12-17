@@ -1,10 +1,11 @@
 import "server-only";
-import { emitMonitoringEvent, transaction } from "../realtime/publish";
+import { createHash } from "node:crypto";
+import { emitMonitoringEvent, retryableTransaction, transaction } from "../realtime/publish";
 import { Prisma } from "@/generated/prisma/client";
-import { AssessmentStatus, AssessmentTimingMode, AttemptStatus, FocusViolationAction, ProctoringEventType, QuestionType, ResponseType, Role, UserStatus, type SectionAttemptRule } from "@/generated/prisma/enums";
+import { AssessmentStatus, AssessmentTimingMode, AttemptStatus, EvaluationStatus, FocusViolationAction, ProctoringEventType, QuestionType, ResponseType, Role, UserStatus, type SectionAttemptRule } from "@/generated/prisma/enums";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError, type FieldErrors } from "@/lib/errors";
 import type { QuestionSnapshot } from "@/lib/questions/snapshot";
-import { round2, sectionMaxMarks } from "@/lib/papers/rules";
+import { round2, sectionAnswerLimit, sectionLimitMessage, sectionMaxMarks } from "@/lib/papers/rules";
 import { ownAttemptWhere } from "@/lib/learner/ownership";
 import { lockedByFrom, terminatedByFrom, type LockedBy, type TerminatedBy } from "@/lib/learner/staff-action";
 import { ACTION_TAKEN, CLIPBOARD_EVENTS, effectiveProctoring, eventEnabled, eventSeverity, isViolation, learnerCameraConfig, learnerScreenConfig } from "@/lib/proctoring/config";
@@ -12,11 +13,14 @@ import { hasOptions } from "@/lib/questions/types";
 import { saveResponsesSchema, submitAttemptSchema, type ResponseInput } from "@/lib/validation/attempt";
 import { proctoringEventSchema } from "@/lib/validation/proctoring";
 import { AuditAction, recordAudit } from "../audit";
+import { toStringArray } from "@/lib/json-arrays";
+import { optionToken, optionTokenKey, resolveOptionTokens } from "../security/option-tokens";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin, assertRole } from "../authz";
 import { db, type DbTx } from "../db";
 import { syncTimeBasedStatuses } from "./assessments";
 import { setInitialEvaluationStatus } from "./evaluation-status";
+import { examContentCache, examSectionsFor } from "./exam-content-cache";
 import type { GroupSnapshot } from "./question-papers";
 
 // ---------------------------------------------------------------------------
@@ -99,7 +103,7 @@ const attemptTimingSelect = {
   pausedSeconds: true,
   extensionSeconds: true,
   lockedAt: true,
-  assessment: { select: { timingMode: true, endAt: true, durationMinutes: true, status: true, pausedAt: true } },
+  assessment: { select: { timingMode: true, endAt: true, durationMinutes: true, status: true, pausedAt: true, allowMarkForReview: true } },
 } satisfies Prisma.AssessmentAttemptSelect;
 
 /** Refusal once proctoring (e.g. focus monitoring, fullscreen) has locked the attempt (the client recognises "locked"). */
@@ -173,11 +177,38 @@ async function lockInProgress(tx: DbTx, attemptId: string): Promise<boolean> {
   return count === 1;
 }
 
-/** If the deadline has passed, close the attempt as AUTO_SUBMITTED (answers kept). Requires the row lock. */
-async function autoSubmitIfDue(tx: DbTx, attempt: Prisma.AssessmentAttemptGetPayload<{ select: typeof attemptTimingSelect }>, now: Date) {
+type AttemptTiming = Prisma.AssessmentAttemptGetPayload<{ select: typeof attemptTimingSelect }>;
+
+/**
+ * Lock the attempt row if it is still in progress and return its state read AFTER the lock — or null
+ * when it is no longer in progress. Decisions about a running attempt (deadline, lock, pause, resume,
+ * submit) are taken on this copy only: a copy read before the lock may be stale, because an extension,
+ * a proctor lock, a pause, a submit, a termination or "End now" can commit in between. `learnerId`:
+ * read it as that learner's own attempt (learner requests).
+ */
+async function lockOpen(tx: DbTx, attemptId: string, learnerId?: string): Promise<AttemptTiming | null> {
+  if (!(await lockInProgress(tx, attemptId))) return null;
+  const attempt = await tx.assessmentAttempt.findFirst({ where: learnerId ? ownAttemptWhere(learnerId, attemptId) : { id: attemptId }, select: attemptTimingSelect });
+  if (!attempt) throw new NotFoundError("Attempt not found.");
+  return attempt;
+}
+
+/** Lock the attempt and close it if its deadline has passed (true when this call closed it). */
+async function closeIfDue(tx: DbTx, attemptId: string, now: Date, learnerId?: string) {
+  const attempt = await lockOpen(tx, attemptId, learnerId);
+  return attempt ? autoSubmitIfDue(tx, attempt, now) : false;
+}
+
+/**
+ * If the deadline has passed, close the attempt as AUTO_SUBMITTED (answers kept). Requires the row
+ * lock and a copy read after it (`lockOpen`). The update is conditional, so it can never overwrite
+ * an attempt that is no longer in progress.
+ */
+async function autoSubmitIfDue(tx: DbTx, attempt: AttemptTiming, now: Date) {
   const deadline = effectiveDeadline(attempt, attempt.assessment, now);
   if (now < deadline) return false;
-  await tx.assessmentAttempt.update({ where: { id: attempt.id }, data: { status: AttemptStatus.AUTO_SUBMITTED, submittedAt: deadline } });
+  const { count } = await tx.assessmentAttempt.updateMany({ where: { id: attempt.id, status: AttemptStatus.IN_PROGRESS }, data: { status: AttemptStatus.AUTO_SUBMITTED, submittedAt: deadline } });
+  if (count !== 1) return false;
   await setInitialEvaluationStatus(tx, attempt.id, now);
   emitMonitoringEvent("ATTEMPT_AUTO_SUBMITTED", attempt.assessmentId, attempt.id, now);
   await recordAudit(
@@ -198,8 +229,9 @@ export async function closeExpiredAttempts(now: Date = new Date(), assessmentId?
   });
   let closed = 0;
   for (const a of candidates.filter((x) => now >= effectiveDeadline(x, x.assessment, now))) {
-    await transaction(async (tx) => {
-      if (await lockInProgress(tx, a.id)) closed += Number(await autoSubmitIfDue(tx, a, now));
+    // Re-decided under the lock: an extension or a submit may have committed since the read above.
+    await retryableTransaction("attempt.close_expired", async (tx) => {
+      closed += Number(await closeIfDue(tx, a.id, now));
     });
   }
   return closed;
@@ -271,66 +303,135 @@ const materialsSelect = {
 const toMaterials = (rows: { description: string | null; file: { id: string; fileName: string; extension: string; sizeBytes: number } }[]): ExamMaterial[] =>
   rows.map((m) => ({ fileId: m.file.id, fileName: m.file.fileName, extension: m.file.extension, sizeBytes: m.file.sizeBytes, description: m.description }));
 
-async function loadExamContent(tx: DbTx, assessmentId: string) {
-  const assessment = await tx.assessment.findUniqueOrThrow({
-    where: { id: assessmentId },
-    select: {
-      id: true,
-      name: true,
-      instructions: true,
-      durationMinutes: true,
-      maxAttempts: true,
-      timingMode: true,
-      endAt: true,
-      status: true,
-      pausedAt: true,
-      negativeMarking: true,
-      allowResume: true,
-      showQuestionPalette: true,
-      allowMarkForReview: true,
-      calculatorEnabled: true,
-      calculatorType: true,
-      spellCheckEnabled: true,
-      proctoringEnabled: true,
-      focusMonitoringEnabled: true,
-      focusMaxViolations: true,
-      focusViolationAction: true,
-      fullscreenEnabled: true,
-      clipboardMonitoringEnabled: true,
-      cameraRequired: true,
-      faceDetectionEnabled: true,
-      faceMissingDetectionEnabled: true,
-      cameraSnapshotsEnabled: true,
-      screenMonitoringEnabled: true,
-      multipleFaceDetectionEnabled: true,
-      questions: {
-        orderBy: { position: "asc" },
-        select: {
-          id: true,
-          marks: true,
-          negativeMarks: true,
-          snapshot: true,
-          paperQuestion: {
-            select: {
-              parentId: true,
-              responseType: true,
-              allowedFileTypes: true,
-              maxFileSizeMb: true,
-              maxFiles: true,
-              fileRequired: true,
-              materials: materialsSelect,
-              parent: { select: { id: true, groupType: true, snapshot: true, materials: materialsSelect } },
-              section: { select: { id: true, title: true, instructions: true, isRequired: true, attemptRule: true, attemptCount: true } },
-            },
-          },
-        },
+/** Learner-facing numbers in delivery order: "1", "2", … across sections; a group's sub-questions "2(a)", "2(b)". */
+function numberItems(sections: ExamSection[]) {
+  let n = 0;
+  for (const section of sections) {
+    for (const item of section.items) {
+      item.number = String(++n);
+      if (item.kind === "group") item.children.forEach((c, i) => (c.number = `${item.number}(${String.fromCharCode(97 + i)})`));
+    }
+  }
+}
+
+/**
+ * "Randomize questions": shuffle the question order within each section, per attempt. Sections stay
+ * in paper order and keep their questions and rules; a case study / comprehension moves as one item
+ * with its sub-questions in their own order. The order is derived from the attempt id (a hash of the
+ * attempt id with each item's id), not stored: it is the same on every load of the attempt — refresh
+ * or sign in again — and differs between attempts and learners. It cannot drift: the setting and the
+ * questions are frozen once the assessment leaves DRAFT, before any attempt exists. Answers stay keyed
+ * by assessment question id, so saving, submitting and scoring don't depend on the order.
+ */
+function shuffleForAttempt(sections: ExamSection[], attemptId: string) {
+  const key = (sectionId: string, itemId: string) => createHash("sha256").update(`${attemptId}:${sectionId}:${itemId}`).digest("hex");
+  for (const section of sections) {
+    const keyed = section.items.map((item) => ({ item, key: key(section.id, item.kind === "group" ? `group:${item.id}` : item.assessmentQuestionId) }));
+    keyed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    section.items = keyed.map((k) => k.item);
+  }
+  numberItems(sections);
+}
+
+/** Question types whose options may be shuffled: multiple choice. TRUE_FALSE keeps "True, False". */
+const SHUFFLED_OPTION_TYPES: readonly QuestionType[] = [QuestionType.MCQ_SINGLE, QuestionType.MCQ_MULTI];
+
+/**
+ * "Randomize options": shuffle the options of each multiple-choice question, per attempt — the same
+ * scheme as `shuffleForAttempt` (a hash of the attempt id with the question and option ids), so the
+ * order is the same on every load of the attempt and differs between attempts. Only the order shown
+ * changes: option ids stay the snapshot's, so answers are saved and scored exactly as before. True /
+ * false and written questions are left as they are.
+ */
+function shuffleOptionsForAttempt(sections: ExamSection[], attemptId: string) {
+  const key = (questionId: string, optionId: string) => createHash("sha256").update(`${attemptId}:options:${questionId}:${optionId}`).digest("hex");
+  const questions = sections.flatMap((s) => s.items).flatMap((i) => (i.kind === "group" ? i.children : [i]));
+  for (const q of questions) {
+    if (!SHUFFLED_OPTION_TYPES.includes(q.type)) continue;
+    const keyed = q.options.map((option) => ({ option, key: key(q.assessmentQuestionId, option.id) }));
+    keyed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    q.options = keyed.map((k) => k.option);
+  }
+}
+
+/**
+ * Replace every option id with the attempt's opaque option token (security/option-tokens.ts), after
+ * any shuffling: what reaches the learner never carries an option id, so the original option order
+ * can't be rebuilt from it. Saves and submits map the tokens back (validateAnswers).
+ */
+function tokenizeOptions(sections: ExamSection[], attemptId: string) {
+  const key = optionTokenKey();
+  for (const q of sections.flatMap((s) => s.items).flatMap((i) => (i.kind === "group" ? i.children : [i]))) {
+    q.options = q.options.map((o) => ({ id: optionToken(key, attemptId, q.assessmentQuestionId, o.id), text: o.text }));
+  }
+}
+
+/** The assessment's own exam settings — read fresh on every request, never cached (status, times and pause change). */
+const examHeaderSelect = {
+  id: true,
+  name: true,
+  instructions: true,
+  durationMinutes: true,
+  maxAttempts: true,
+  timingMode: true,
+  endAt: true,
+  status: true,
+  pausedAt: true,
+  negativeMarking: true,
+  randomizeQuestions: true,
+  randomizeOptions: true,
+  allowResume: true,
+  showQuestionPalette: true,
+  allowMarkForReview: true,
+  calculatorEnabled: true,
+  calculatorType: true,
+  spellCheckEnabled: true,
+  proctoringEnabled: true,
+  focusMonitoringEnabled: true,
+  focusMaxViolations: true,
+  focusViolationAction: true,
+  fullscreenEnabled: true,
+  clipboardMonitoringEnabled: true,
+  cameraRequired: true,
+  faceDetectionEnabled: true,
+  faceMissingDetectionEnabled: true,
+  cameraSnapshotsEnabled: true,
+  screenMonitoringEnabled: true,
+  multipleFaceDetectionEnabled: true,
+  updatedAt: true,
+} satisfies Prisma.AssessmentSelect;
+
+/** The questions as placed in the assessment, in paper order (frozen once the assessment leaves DRAFT). */
+const examQuestionsArgs = {
+  orderBy: { position: "asc" },
+  select: {
+    id: true,
+    marks: true,
+    negativeMarks: true,
+    snapshot: true,
+    paperQuestion: {
+      select: {
+        parentId: true,
+        responseType: true,
+        allowedFileTypes: true,
+        maxFileSizeMb: true,
+        maxFiles: true,
+        fileRequired: true,
+        materials: materialsSelect,
+        parent: { select: { id: true, groupType: true, snapshot: true, materials: materialsSelect } },
+        section: { select: { id: true, title: true, instructions: true, isRequired: true, attemptRule: true, attemptCount: true } },
       },
     },
-  });
+  },
+} satisfies Prisma.Assessment$questionsArgs;
 
+type ExamQuestionRow = Prisma.AssessmentQuestionGetPayload<{ select: typeof examQuestionsArgs.select }>;
+
+/** The learner-facing sections in paper order, numbered (the same for every attempt). */
+function buildExamSections(questions: ExamQuestionRow[], negativeMarking: boolean): ExamSection[] {
   const sections: ExamSection[] = [];
   let n = 0;
-  for (const aq of assessment.questions) {
+  for (const aq of questions) {
     const snap = aq.snapshot as unknown as QuestionSnapshot;
     const s = aq.paperQuestion?.section;
     const sectionId = s?.id ?? "questions";
@@ -349,7 +450,7 @@ async function loadExamContent(tx: DbTx, assessmentId: string) {
       type: snap.type,
       text: snap.text,
       marks: aq.marks.toNumber(),
-      negativeMarks: objective && assessment.negativeMarking ? aq.negativeMarks.toNumber() : 0,
+      negativeMarks: objective && negativeMarking ? aq.negativeMarks.toNumber() : 0,
       options: snap.options.map((o) => ({ id: o.id, text: o.text })),
       response:
         objective || !aq.paperQuestion
@@ -358,7 +459,7 @@ async function loadExamContent(tx: DbTx, assessmentId: string) {
             : { type: ResponseType.TEXT, allowedFileTypes: [], maxFileSizeMb: 0, maxFiles: 0, fileRequired: false }
           : {
               type: aq.paperQuestion.responseType,
-              allowedFileTypes: aq.paperQuestion.allowedFileTypes,
+              allowedFileTypes: toStringArray(aq.paperQuestion.allowedFileTypes, "PaperQuestion.allowedFileTypes"),
               maxFileSizeMb: aq.paperQuestion.maxFileSizeMb,
               maxFiles: aq.paperQuestion.maxFiles,
               fileRequired: aq.paperQuestion.fileRequired,
@@ -379,6 +480,28 @@ async function loadExamContent(tx: DbTx, assessmentId: string) {
     }
     group.children.push(question(`${group.number}(${String.fromCharCode(97 + group.children.length)})`));
   }
+  return sections;
+}
+
+/**
+ * The assessment's learner-facing content. With `attemptId`, it is in that attempt's delivery order
+ * (shuffled per attempt when the assessment randomizes questions); without it, in paper order.
+ * The paper-order sections of a non-DRAFT assessment come from the exam-content cache
+ * (services/exam-content-cache.ts: Redis when configured, otherwise this process's memory); the
+ * assessment's settings are always read here, and the per-attempt order and option tokens are applied
+ * to a private copy.
+ * Exported for tests only (tests/unit/exam-content-loading.test.ts).
+ */
+export async function loadExamContent(tx: DbTx, assessmentId: string, attemptId: string | null = null) {
+  // The settings (header) are read fresh every time, with the versions the cache key is made of.
+  const { paper, ...assessment } = await tx.assessment.findUniqueOrThrow({ where: { id: assessmentId }, select: { ...examHeaderSelect, paper: { select: { updatedAt: true } } } });
+  const sections = await examSectionsFor(examContentCache(), { ...assessment, paperUpdatedAt: paper?.updatedAt ?? null }, async () => {
+    const { questions } = await tx.assessment.findUniqueOrThrow({ where: { id: assessmentId }, select: { questions: examQuestionsArgs } });
+    return buildExamSections(questions, assessment.negativeMarking);
+  });
+  if (attemptId && assessment.randomizeQuestions) shuffleForAttempt(sections, attemptId);
+  if (attemptId && assessment.randomizeOptions) shuffleOptionsForAttempt(sections, attemptId);
+  if (attemptId) tokenizeOptions(sections, attemptId);
   return { assessment, sections };
 }
 
@@ -411,7 +534,7 @@ async function buildView(tx: DbTx, attemptId: string, now: Date) {
       },
     },
   });
-  const { assessment, sections } = await loadExamContent(tx, attempt.assessmentId);
+  const { assessment, sections } = await loadExamContent(tx, attempt.assessmentId, attempt.id);
   const deadline = effectiveDeadline(attempt, assessment, now);
   const open = attempt.status === AttemptStatus.IN_PROGRESS;
   return {
@@ -458,7 +581,11 @@ async function buildView(tx: DbTx, attemptId: string, now: Date) {
       allowResume: assessment.allowResume,
     },
     sections,
-    responses: attempt.responses,
+    // Saved choices as the attempt's option tokens (the ids stay in the database), like the options above.
+    responses: attempt.responses.map((r) => {
+      const key = optionTokenKey();
+      return { ...r, selectedOptionIds: toStringArray(r.selectedOptionIds, "AttemptResponse.selectedOptionIds").map((id) => optionToken(key, attempt.id, r.assessmentQuestionId, id)) };
+    }),
   };
 }
 
@@ -489,14 +616,17 @@ export async function startOrResumeAttempt(actor: SessionUser, now: Date = new D
 }
 
 async function startOnce(actor: SessionUser & { assessmentId: string }, now: Date): Promise<AttemptView> {
-  const outcome = await transaction(async (tx): Promise<Outcome<string>> => {
+  const outcome = await retryableTransaction("attempt.start", async (tx): Promise<Outcome<string>> => {
+    // Serialise start/resume for this candidate: lock the candidate row as the transaction's first
+    // statement, before reading anything, so every read below sees what an earlier start or resume
+    // committed (also under REPEATABLE READ, whose snapshot begins at the first plain read). "End now"
+    // takes the same lock. The update's row count isn't relied on; the read below checks assignment.
+    await tx.assessmentCandidate.updateMany({ where: { assessmentId: actor.assessmentId, learnerId: actor.id }, data: { learnerId: actor.id } });
     const candidate = await tx.assessmentCandidate.findUnique({
       where: { assessmentId_learnerId: { assessmentId: actor.assessmentId, learnerId: actor.id } },
       select: { id: true },
     });
     if (!candidate) return { ok: false, error: "You are not assigned to this assessment." };
-    // Serialise start/resume for this candidate.
-    await tx.assessmentCandidate.updateMany({ where: { id: candidate.id }, data: { learnerId: actor.id } });
 
     const learner = await tx.user.findUnique({ where: { id: actor.id }, select: { status: true } });
     if (learner?.status !== UserStatus.ACTIVE) return { ok: false, error: "Your account has been disabled. Please contact an administrator." };
@@ -506,9 +636,11 @@ async function startOnce(actor: SessionUser & { assessmentId: string }, now: Dat
       select: { status: true, startAt: true, endAt: true, durationMinutes: true, timingMode: true, maxAttempts: true, allowResume: true, batchExtensionSeconds: true },
     });
 
-    const current = await tx.assessmentAttempt.findFirst({ where: { candidateId: candidate.id, status: AttemptStatus.IN_PROGRESS }, select: attemptTimingSelect });
+    // The running attempt, locked and read after the lock: a submit, termination, extension or End now
+    // committed since the lookup is seen (and an attempt closed meanwhile isn't resumed or rewritten).
+    const running = await tx.assessmentAttempt.findFirst({ where: { candidateId: candidate.id, status: AttemptStatus.IN_PROGRESS }, select: { id: true } });
+    const current = running ? await lockOpen(tx, running.id, actor.id) : null;
     if (current) {
-      await lockInProgress(tx, current.id);
       if (!(await autoSubmitIfDue(tx, current, now))) {
         const row = await tx.assessmentAttempt.findUniqueOrThrow({ where: { id: current.id }, select: { startedSessionId: true } });
         if (!assessment.allowResume && row.startedSessionId && row.startedSessionId !== actor.sessionId) {
@@ -570,7 +702,7 @@ async function startOnce(actor: SessionUser & { assessmentId: string }, now: Dat
     return { ok: true, value: attempt.id };
   });
   if (!outcome.ok) throw new ConflictError(outcome.error);
-  return transaction((tx) => buildView(tx, outcome.value, now));
+  return retryableTransaction("attempt.start_view", (tx) => buildView(tx, outcome.value, now));
 }
 
 /**
@@ -580,11 +712,10 @@ async function startOnce(actor: SessionUser & { assessmentId: string }, now: Dat
 export async function getMyAttemptClock(actor: SessionUser, attemptId: string, now: Date = new Date()) {
   assertLearner(actor);
   await findOwnAttempt(db, actor, attemptId);
-  return transaction(async (tx) => {
-    let attempt = await findOwnAttempt(tx, actor, attemptId);
-    if (attempt.status === AttemptStatus.IN_PROGRESS && (await lockInProgress(tx, attemptId)) && (await autoSubmitIfDue(tx, attempt, now))) {
-      attempt = await findOwnAttempt(tx, actor, attemptId);
-    }
+  return retryableTransaction("attempt.clock", async (tx) => {
+    // Running: locked and read after the lock (closed first if its time is up). Otherwise as stored.
+    const running = await lockOpen(tx, attemptId, actor.id);
+    const attempt = running && !(await autoSubmitIfDue(tx, running, now)) ? running : await findOwnAttempt(tx, actor, attemptId);
     const open = attempt.status === AttemptStatus.IN_PROGRESS;
     const ended =
       attempt.status === AttemptStatus.TERMINATED
@@ -645,7 +776,7 @@ export async function recordProctoringEvent(actor: SessionUser, attemptId: strin
   }
   await findOwnAttempt(db, actor, attemptId);
 
-  const outcome = await transaction(async (tx) => {
+  const outcome = await retryableTransaction("attempt.proctoring_event", async (tx) => {
     if (!(await lockInProgress(tx, attemptId))) return { ok: false as const, error: await closedMessage(tx, attemptId) };
     const attempt = await findOwnAttempt(tx, actor, attemptId);
     if (await autoSubmitIfDue(tx, attempt, now)) return { ok: false as const, error: TIME_UP };
@@ -727,9 +858,8 @@ export async function recordFocusViolation(actor: SessionUser, attemptId: string
 export async function getMyAttempt(actor: SessionUser, attemptId: string, now: Date = new Date()): Promise<AttemptView> {
   assertLearner(actor);
   await findOwnAttempt(db, actor, attemptId);
-  return transaction(async (tx) => {
-    const attempt = await findOwnAttempt(tx, actor, attemptId);
-    if (attempt.status === AttemptStatus.IN_PROGRESS && (await lockInProgress(tx, attemptId))) await autoSubmitIfDue(tx, attempt, now);
+  return retryableTransaction("attempt.view", async (tx) => {
+    await closeIfDue(tx, attemptId, now, actor.id);
     return buildView(tx, attemptId, now);
   });
 }
@@ -754,14 +884,10 @@ export async function getMyExamOverview(actor: SessionUser, now: Date = new Date
   });
   if (!candidate) throw new NotFoundError("Assessment not found.");
 
-  const running = await db.assessmentAttempt.findFirst({ where: { candidateId: candidate.id, status: AttemptStatus.IN_PROGRESS }, select: attemptTimingSelect });
-  if (running) {
-    await transaction(async (tx) => {
-      if (await lockInProgress(tx, running.id)) await autoSubmitIfDue(tx, running, now);
-    });
-  }
+  const running = await db.assessmentAttempt.findFirst({ where: { candidateId: candidate.id, status: AttemptStatus.IN_PROGRESS }, select: { id: true } });
+  if (running) await retryableTransaction("attempt.overview_close", (tx) => closeIfDue(tx, running.id, now, actor.id));
 
-  return transaction(async (tx) => {
+  return retryableTransaction("attempt.overview", async (tx) => {
     const { assessment, sections } = await loadExamContent(tx, actor.assessmentId);
     const details = await tx.assessment.findUniqueOrThrow({
       where: { id: actor.assessmentId },
@@ -837,64 +963,229 @@ export async function getMyExamOverview(actor: SessionUser, now: Date = new Date
 // ---------------------------------------------------------------------------
 
 /** Check each answer against its question snapshot (option ids, single vs multiple, text vs options). */
-async function validateAnswers(tx: DbTx, assessmentId: string, responses: ResponseInput[], allowMarkForReview: boolean) {
+/**
+ * Check the learner's answers against the frozen questions and return them with option ids in place
+ * of the attempt's option tokens (learners only ever see and send tokens — security/option-tokens.ts).
+ * A token that isn't one of this question's options in this attempt (invalid, tampered, from another
+ * attempt or another question) is refused as an unknown option; no id or token is echoed back.
+ */
+async function validateAnswers(tx: DbTx, attempt: { id: string; assessmentId: string }, responses: ResponseInput[], allowMarkForReview: boolean): Promise<ResponseInput[]> {
   const questions = await tx.assessmentQuestion.findMany({
-    where: { assessmentId, id: { in: responses.map((r) => r.assessmentQuestionId) } },
+    where: { assessmentId: attempt.assessmentId, id: { in: responses.map((r) => r.assessmentQuestionId) } },
     select: { id: true, snapshot: true },
   });
   const byId = new Map(questions.map((q) => [q.id, q.snapshot as unknown as QuestionSnapshot]));
+  const key = responses.some((r) => r.selectedOptionIds.length) ? optionTokenKey() : null;
   const errors: FieldErrors = {};
   const add = (i: number, field: string, message: string) => (errors[`responses.${i}.${field}`] ??= []).push(message);
-  responses.forEach((r, i) => {
+  const resolved = responses.map((r, i): ResponseInput => {
     const snap = byId.get(r.assessmentQuestionId);
-    if (!snap) return add(i, "assessmentQuestionId", "This question is not part of the assessment");
+    if (!snap) {
+      add(i, "assessmentQuestionId", "This question is not part of the assessment");
+      return r;
+    }
     if (r.markedForReview && !allowMarkForReview) add(i, "markedForReview", "Mark for review is turned off for this assessment");
     if (hasOptions(snap.type)) {
-      const ids = new Set(snap.options.map((o) => o.id));
       if (r.textAnswer) add(i, "textAnswer", "This question is answered by choosing an option");
       if (new Set(r.selectedOptionIds).size !== r.selectedOptionIds.length) add(i, "selectedOptionIds", "An option is selected twice");
-      if (r.selectedOptionIds.some((id) => !ids.has(id))) add(i, "selectedOptionIds", "Unknown option");
       if (snap.type !== QuestionType.MCQ_MULTI && r.selectedOptionIds.length > 1) add(i, "selectedOptionIds", "Choose only one option");
-    } else if (r.selectedOptionIds.length) {
-      add(i, "selectedOptionIds", "This question is answered in writing");
+      if (!r.selectedOptionIds.length) return r;
+      const ids = resolveOptionTokens(key!, attempt.id, r.assessmentQuestionId, snap.options.map((o) => o.id), r.selectedOptionIds);
+      if (ids.some((id) => id === null)) {
+        add(i, "selectedOptionIds", "Unknown option");
+        return r;
+      }
+      return { ...r, selectedOptionIds: ids as string[] };
     }
+    if (r.selectedOptionIds.length) add(i, "selectedOptionIds", "This question is answered in writing");
+    return r;
   });
   if (Object.keys(errors).length) throw new ValidationError("Some answers couldn’t be saved.", errors);
+  return resolved;
 }
 
-/** Upsert answers into a locked, in-progress attempt. Stale (lower clientSeq) saves are skipped. */
+/**
+ * Upsert answers into a locked, in-progress attempt. Stale (lower clientSeq) saves are skipped.
+ * One read for every answer's stored sequence, one insert for all new answers, and one update per
+ * changed existing answer — not a read + upsert per answer: every statement is a network round trip
+ * made while the attempt row is locked, and a submit carrying many answers used to run past the
+ * transaction limit. Same rows and values as before. The attempt row lock (lockInProgress) serialises
+ * every writer of this attempt, so no other transaction can insert one of these answers meanwhile.
+ */
 async function writeAnswers(tx: DbTx, attempt: { id: string; assessmentId: string }, responses: ResponseInput[]) {
-  let saved = 0;
+  if (responses.length === 0) return { saved: 0, ignored: 0 };
+  const existing = new Map(
+    (
+      await tx.attemptResponse.findMany({
+        where: { attemptId: attempt.id, assessmentQuestionId: { in: responses.map((r) => r.assessmentQuestionId) } },
+        select: { assessmentQuestionId: true, clientSeq: true },
+      })
+    ).map((e) => [e.assessmentQuestionId, e.clientSeq]),
+  );
+  const creates: Prisma.AttemptResponseCreateManyInput[] = [];
+  const updates: { assessmentQuestionId: string; data: Prisma.AttemptResponseUpdateInput }[] = [];
   let ignored = 0;
   for (const r of responses) {
-    const existing = await tx.attemptResponse.findUnique({
-      where: { attemptId_assessmentQuestionId: { attemptId: attempt.id, assessmentQuestionId: r.assessmentQuestionId } },
-      select: { clientSeq: true },
-    });
-    if (existing && r.clientSeq !== undefined && r.clientSeq <= existing.clientSeq) {
+    const stored = existing.get(r.assessmentQuestionId);
+    if (stored !== undefined && r.clientSeq !== undefined && r.clientSeq <= stored) {
       ignored++;
       continue;
     }
-    const data = {
-      selectedOptionIds: r.selectedOptionIds,
-      textAnswer: r.textAnswer,
-      markedForReview: r.markedForReview,
-      clientSeq: r.clientSeq ?? existing?.clientSeq ?? 0,
-    };
-    await tx.attemptResponse.upsert({
-      where: { attemptId_assessmentQuestionId: { attemptId: attempt.id, assessmentQuestionId: r.assessmentQuestionId } },
-      create: { attemptId: attempt.id, assessmentId: attempt.assessmentId, assessmentQuestionId: r.assessmentQuestionId, ...data },
-      update: data,
-    });
-    saved++;
+    const data = { selectedOptionIds: r.selectedOptionIds, textAnswer: r.textAnswer, markedForReview: r.markedForReview, clientSeq: r.clientSeq ?? stored ?? 0 };
+    if (stored === undefined) creates.push({ attemptId: attempt.id, assessmentId: attempt.assessmentId, assessmentQuestionId: r.assessmentQuestionId, ...data });
+    else updates.push({ assessmentQuestionId: r.assessmentQuestionId, data });
   }
-  return { saved, ignored };
+  if (creates.length) await tx.attemptResponse.createMany({ data: creates });
+  for (const u of updates) {
+    await tx.attemptResponse.update({ where: { attemptId_assessmentQuestionId: { attemptId: attempt.id, assessmentQuestionId: u.assessmentQuestionId } }, data: u.data });
+  }
+  return { saved: creates.length + updates.length, ignored };
+}
+
+// ---------------------------------------------------------------------------
+// Section answer limits ("attempt any / up to / exactly N")
+// ---------------------------------------------------------------------------
+
+interface LimitedSections {
+  /** Assessment question id → its section and item (a case's sub-questions share the case's item). */
+  questions: Map<string, { sectionId: string; itemKey: string }>;
+  sections: Map<string, { title: string; limit: number }>;
+}
+
+/**
+ * Limits per assessment, cached in this process. They can't change while attempts exist: an
+ * assessment's questions are frozen once it leaves DRAFT (before any attempt can start), and a paper
+ * is locked once an assessment uses it — so a cached entry never goes stale. Bounded in size.
+ */
+const limitsCache = new Map<string, LimitedSections | null>();
+const LIMITS_CACHE_MAX = 1_000;
+
+/** The assessment's sections that limit how many items may be answered, or null when none does. */
+async function limitedSections(tx: DbTx, assessmentId: string): Promise<LimitedSections | null> {
+  if (limitsCache.has(assessmentId)) return limitsCache.get(assessmentId)!;
+  const limits = await loadLimitedSections(tx, assessmentId);
+  if (limitsCache.size >= LIMITS_CACHE_MAX) limitsCache.clear();
+  limitsCache.set(assessmentId, limits);
+  return limits;
+}
+
+async function loadLimitedSections(tx: DbTx, assessmentId: string): Promise<LimitedSections | null> {
+  const rows = await tx.assessmentQuestion.findMany({
+    where: { assessmentId, paperQuestion: { section: { attemptRule: { in: ["ANY_N", "UP_TO_N", "EXACTLY_N"] }, attemptCount: { not: null } } } },
+    select: { id: true, paperQuestion: { select: { parentId: true, section: { select: { id: true, title: true, attemptRule: true, attemptCount: true } } } } },
+  });
+  const limited: LimitedSections = { questions: new Map(), sections: new Map() };
+  for (const row of rows) {
+    const pq = row.paperQuestion;
+    const limit = pq ? sectionAnswerLimit(pq.section.attemptRule, pq.section.attemptCount) : null;
+    if (!pq || limit == null) continue;
+    limited.sections.set(pq.section.id, { title: pq.section.title, limit });
+    limited.questions.set(row.id, { sectionId: pq.section.id, itemKey: pq.parentId ?? row.id });
+  }
+  return limited.questions.size ? limited : null;
+}
+
+/** The answered items of each limited section (answered: an option chosen, text written or a file uploaded). */
+async function answeredItems(tx: DbTx, attemptId: string, limited: LimitedSections) {
+  const responses = await tx.attemptResponse.findMany({
+    where: { attemptId, assessmentQuestionId: { in: [...limited.questions.keys()] } },
+    select: { assessmentQuestionId: true, selectedOptionIds: true, textAnswer: true, _count: { select: { attachments: true } } },
+  });
+  const bySection = new Map<string, Set<string>>();
+  for (const r of responses) {
+    if (toStringArray(r.selectedOptionIds, "AttemptResponse.selectedOptionIds").length === 0 && !r.textAnswer?.trim() && r._count.attachments === 0) continue;
+    const q = limited.questions.get(r.assessmentQuestionId)!;
+    const items = bySection.get(q.sectionId) ?? new Set<string>();
+    items.add(q.itemKey);
+    bySection.set(q.sectionId, items);
+  }
+  return bySection;
+}
+
+/**
+ * Run `write` (inside the attempt's locked transaction) and refuse it — a ValidationError, so the
+ * transaction rolls back — when it adds an answered item to a section beyond the section's limit
+ * (`sectionAnswerLimit`). Changing or clearing answers is always allowed, including in an attempt
+ * already over a limit (answered before limits were enforced): only adding another item is refused.
+ * `touched`: the questions the write changes, when known — a write touching no limited section skips
+ * the check (no extra queries).
+ */
+async function withinSectionLimits<T>(tx: DbTx, attempt: { id: string; assessmentId: string }, write: () => Promise<T>, touched?: string[]): Promise<T> {
+  const limited = await limitedSections(tx, attempt.assessmentId);
+  if (!limited || (touched && !touched.some((id) => limited.questions.has(id)))) return write();
+  const before = await answeredItems(tx, attempt.id, limited);
+  const result = await write();
+  const after = await answeredItems(tx, attempt.id, limited);
+  for (const [sectionId, items] of after) {
+    const { title, limit } = limited.sections.get(sectionId)!;
+    if (items.size > limit && items.size > (before.get(sectionId)?.size ?? 0)) {
+      throw new ValidationError(sectionLimitMessage(title, limit), { responses: [sectionLimitMessage(title, limit)] });
+    }
+  }
+  return result;
+}
+
+/** Saves slower than this are logged (every submit is). */
+const SLOW_SAVE_MS = 1_000;
+
+/**
+ * Timing and outcome of an autosave or submit, as one JSON line in the server log, for diagnosing
+ * slow or failed submissions from the runtime logs (correlate by attemptId / learnerId / time).
+ * Only ids, counts, durations, outcomes and error codes — never answers or credentials.
+ */
+async function measured<T>(op: "save" | "submit", actor: SessionUser, attemptId: string, raw: unknown, work: () => Promise<T>): Promise<T> {
+  const started = Date.now();
+  const answers = Array.isArray((raw as { responses?: unknown } | null)?.responses) ? (raw as { responses: unknown[] }).responses.length : 0;
+  const log = (outcome: string, extra: Record<string, unknown> = {}) =>
+    console.info(JSON.stringify({ evt: `attempt.${op}`, attemptId, learnerId: actor.id, answers, ms: Date.now() - started, outcome, ...extra }));
+  try {
+    const result = await work();
+    if (op === "submit" || Date.now() - started > SLOW_SAVE_MS) {
+      const r = result as { alreadySubmitted?: boolean; lateAnswersIgnored?: boolean; status?: string };
+      log("ok", op === "submit" ? { status: r.status, alreadySubmitted: r.alreadySubmitted, lateAnswersIgnored: r.lateAnswersIgnored } : {});
+    }
+    return result;
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError) log("db_error", { code: err.code });
+    else if (err instanceof ConflictError || err instanceof ValidationError || err instanceof NotFoundError || err instanceof ForbiddenError) log("refused", { kind: err.constructor.name });
+    else log("error", { kind: err instanceof Error ? err.constructor.name : typeof err });
+    throw err;
+  }
 }
 
 const TIME_UP = "Time is up. Your saved answers were submitted automatically.";
 const CLOSED = "This attempt has already been submitted. Answers can no longer be changed.";
 /** Shown to a learner whose attempt an administrator terminated (never the administrator's reason). */
 export const TERMINATED_MESSAGE = "Your assessment has been terminated. Your saved responses have been recorded. You can no longer continue this attempt.";
+
+/**
+ * A save or submit that ARRIVED (`receivedAt`, taken when the request reached the server) before the
+ * attempt was closed, but is processed only after another request closed it — the clock poll, a
+ * proctoring event, a deadline sweep or another tab got the attempt's lock first. Its answers reached
+ * the server in time, so they are still recorded in the closed attempt; an answer that arrives after
+ * the close never is (there is no grace period). Only for an attempt closed automatically at
+ * `submittedAt` (AUTO_SUBMITTED: its deadline, or "End now") — never the learner's own submit or a
+ * termination — that wasn't locked when the request arrived, while the assessment isn't paused,
+ * no examiner has started on it and results aren't ready. Returns the row-locked attempt, or null.
+ */
+async function closedAfterArrival(tx: DbTx, actor: SessionUser, attemptId: string, receivedAt: Date) {
+  const { count } = await tx.assessmentAttempt.updateMany({
+    where: {
+      ...ownAttemptWhere(actor.id, attemptId),
+      status: AttemptStatus.AUTO_SUBMITTED,
+      submittedAt: { gt: receivedAt },
+      evaluationStatus: { in: [EvaluationStatus.PENDING, EvaluationStatus.COMPLETED] },
+      evaluationFinalizedById: null,
+      OR: [{ lockedAt: null }, { lockedAt: { gt: receivedAt } }],
+    },
+    data: { status: AttemptStatus.AUTO_SUBMITTED },
+  });
+  if (count !== 1) return null;
+  const attempt = await findOwnAttempt(tx, actor, attemptId);
+  const resultsStage: AssessmentStatus[] = [AssessmentStatus.RESULT_READY, AssessmentStatus.PUBLISHED, AssessmentStatus.ARCHIVED];
+  if (resultsStage.includes(attempt.assessment.status) || isPaused(attempt.assessment, receivedAt)) return null;
+  return attempt;
+}
 
 /** Why a write to a no-longer-running attempt is refused: terminated by an administrator, or submitted. */
 async function closedMessage(tx: DbTx, attemptId: string) {
@@ -908,20 +1199,32 @@ async function closedMessage(tx: DbTx, attemptId: string) {
  * its deadline — in the latter case the attempt is auto-submitted with what was already saved.
  */
 export async function saveResponses(actor: SessionUser, attemptId: string, raw: unknown, now: Date = new Date()) {
+  return measured("save", actor, attemptId, raw, () => saveResponsesOnce(actor, attemptId, raw, now));
+}
+
+async function saveResponsesOnce(actor: SessionUser, attemptId: string, raw: unknown, now: Date) {
   assertLearner(actor);
   const parsed = saveResponsesSchema.safeParse(raw);
   if (!parsed.success) throw ValidationError.fromZod(parsed.error, "Some answers couldn’t be saved.");
   await findOwnAttempt(db, actor, attemptId);
 
-  const outcome = await transaction(async (tx) => {
-    if (!(await lockInProgress(tx, attemptId))) return { ok: false as const, error: await closedMessage(tx, attemptId) };
+  const touched = parsed.data.responses.map((r) => r.assessmentQuestionId);
+  const outcome = await retryableTransaction("attempt.save", async (tx) => {
+    if (!(await lockInProgress(tx, attemptId))) {
+      // Closed meanwhile: answers that arrived before the close are still recorded (closedAfterArrival).
+      const closed = await closedAfterArrival(tx, actor, attemptId, now);
+      if (!closed) return { ok: false as const, error: await closedMessage(tx, attemptId) };
+      const answers = await validateAnswers(tx, closed, parsed.data.responses, closed.assessment.allowMarkForReview);
+      const result = await withinSectionLimits(tx, closed, () => writeAnswers(tx, closed, answers), touched);
+      await setInitialEvaluationStatus(tx, attemptId, now);
+      return { ok: true as const, value: { ...result, deadlineAt: effectiveDeadline(closed, closed.assessment, now), remainingSeconds: 0, savedAt: now } };
+    }
     const attempt = await findOwnAttempt(tx, actor, attemptId);
     if (await autoSubmitIfDue(tx, attempt, now)) return { ok: false as const, error: TIME_UP };
     if (isPaused(attempt.assessment, now)) return { ok: false as const, error: PAUSED_MESSAGE };
     if (attempt.lockedAt) return { ok: false as const, error: LOCKED_MESSAGE };
-    const settings = await tx.assessment.findUniqueOrThrow({ where: { id: attempt.assessmentId }, select: { allowMarkForReview: true } });
-    await validateAnswers(tx, attempt.assessmentId, parsed.data.responses, settings.allowMarkForReview);
-    const result = await writeAnswers(tx, attempt, parsed.data.responses);
+    const answers = await validateAnswers(tx, attempt, parsed.data.responses, attempt.assessment.allowMarkForReview);
+    const result = await withinSectionLimits(tx, attempt, () => writeAnswers(tx, attempt, answers), touched);
     await tx.assessmentAttempt.update({ where: { id: attemptId }, data: { lastActivityAt: now } });
     const deadline = effectiveDeadline(attempt, attempt.assessment, now);
     return { ok: true as const, value: { ...result, deadlineAt: deadline, remainingSeconds: remainingSeconds(deadline, now), savedAt: now } };
@@ -949,7 +1252,8 @@ export async function withOpenAttempt<T>(
     if (await autoSubmitIfDue(tx, attempt, now)) return { ok: false as const, error: TIME_UP };
     if (isPaused(attempt.assessment, now)) return { ok: false as const, error: PAUSED_MESSAGE };
     if (attempt.lockedAt) return { ok: false as const, error: LOCKED_MESSAGE };
-    const value = await fn(tx, attempt);
+    // Uploading an answer file answers its question: the same section limits apply.
+    const value = await withinSectionLimits(tx, attempt, () => fn(tx, attempt));
     await tx.assessmentAttempt.update({ where: { id: attemptId }, data: { lastActivityAt: now } });
     return { ok: true as const, value };
   });
@@ -977,7 +1281,7 @@ async function fileAnswerIssues(tx: DbTx, attempt: { id: string; assessmentId: s
   const invalid = new Map<string, string[]>();
   for (const q of questions) {
     const files = q.responses[0]?.attachments.map((a) => a.file) ?? [];
-    const pq = q.paperQuestion;
+    const pq = q.paperQuestion && { ...q.paperQuestion, allowedFileTypes: toStringArray(q.paperQuestion.allowedFileTypes, "PaperQuestion.allowedFileTypes") };
     const acceptsFiles = !!pq && pq.responseType !== ResponseType.TEXT;
     if (acceptsFiles && pq.fileRequired && files.length === 0) missing.add(q.id);
     const problems: string[] = [];
@@ -992,7 +1296,8 @@ async function fileAnswerIssues(tx: DbTx, attempt: { id: string; assessmentId: s
     if (problems.length) invalid.set(q.id, problems);
   }
   if (missing.size === 0 && invalid.size === 0) return null;
-  const { sections } = await loadExamContent(tx, attempt.assessmentId);
+  // Number the questions as this learner sees them (their attempt's order).
+  const { sections } = await loadExamContent(tx, attempt.assessmentId, attempt.id);
   const numberOf = new Map(sections.flatMap((s) => s.items.flatMap((i) => (i.kind === "group" ? i.children : [i]))).map((q) => [q.assessmentQuestionId, `Q${q.number}`]));
   const label = (id: string) => numberOf.get(id) ?? "a question";
   return {
@@ -1007,25 +1312,43 @@ async function fileAnswerIssues(tx: DbTx, attempt: { id: string; assessmentId: s
  * as AUTO_SUBMITTED with the answers saved before the deadline; late answers are not stored.
  */
 export async function submitAttempt(actor: SessionUser, attemptId: string, raw: unknown = {}, now: Date = new Date()) {
+  return measured("submit", actor, attemptId, raw, () => submitAttemptOnce(actor, attemptId, raw, now));
+}
+
+async function submitAttemptOnce(actor: SessionUser, attemptId: string, raw: unknown, now: Date) {
   assertLearner(actor);
   const parsed = submitAttemptSchema.safeParse(raw ?? {});
   if (!parsed.success) throw ValidationError.fromZod(parsed.error, "Some answers couldn’t be saved.");
   await findOwnAttempt(db, actor, attemptId);
 
-  const result = await transaction(async (tx) => {
-    const attempt = await findOwnAttempt(tx, actor, attemptId);
-    if (!(await lockInProgress(tx, attemptId))) {
+  const result = await retryableTransaction("attempt.submit", async (tx) => {
+    // Lock first, then read: the lock, deadline and pause checks below use the attempt's state as of
+    // the lock, never a copy that a proctor lock, an extension or End now has since changed.
+    const attempt = await lockOpen(tx, attemptId, actor.id);
+    if (!attempt) {
       // A terminated attempt is never reported as submitted.
       if ((await closedMessage(tx, attemptId)) === TERMINATED_MESSAGE) throw new ConflictError(TERMINATED_MESSAGE);
-      return { alreadySubmitted: true, lateAnswersIgnored: false };
+      if (!parsed.data.responses.length) return { alreadySubmitted: true, lateAnswersIgnored: false };
+      // Closed meanwhile by its deadline or "End now": final answers that arrived before the close are
+      // still recorded (closedAfterArrival); ones that arrived after it are not, and that is reported.
+      const closed = await closedAfterArrival(tx, actor, attemptId, now);
+      if (closed) {
+        const answers = await validateAnswers(tx, closed, parsed.data.responses, closed.assessment.allowMarkForReview);
+        const touched = parsed.data.responses.map((r) => r.assessmentQuestionId);
+        await withinSectionLimits(tx, closed, () => writeAnswers(tx, closed, answers), touched);
+        await setInitialEvaluationStatus(tx, attemptId, now);
+        return { alreadySubmitted: true, lateAnswersIgnored: false };
+      }
+      const row = await tx.assessmentAttempt.findUnique({ where: { id: attemptId }, select: { status: true } });
+      return { alreadySubmitted: true, lateAnswersIgnored: row?.status === AttemptStatus.AUTO_SUBMITTED };
     }
     if (await autoSubmitIfDue(tx, attempt, now)) return { alreadySubmitted: false, lateAnswersIgnored: parsed.data.responses.length > 0 };
     if (isPaused(attempt.assessment, now)) throw new ConflictError(PAUSED_MESSAGE);
     if (attempt.lockedAt) throw new ConflictError(LOCKED_MESSAGE);
     if (parsed.data.responses.length) {
-      const settings = await tx.assessment.findUniqueOrThrow({ where: { id: attempt.assessmentId }, select: { allowMarkForReview: true } });
-      await validateAnswers(tx, attempt.assessmentId, parsed.data.responses, settings.allowMarkForReview);
-      await writeAnswers(tx, attempt, parsed.data.responses);
+      const answers = await validateAnswers(tx, attempt, parsed.data.responses, attempt.assessment.allowMarkForReview);
+      const touched = parsed.data.responses.map((r) => r.assessmentQuestionId);
+      await withinSectionLimits(tx, attempt, () => writeAnswers(tx, attempt, answers), touched);
     }
     // A learner submitting by hand must have uploaded every required file, and only files the
     // questions accept (auto-submit at the deadline doesn't wait).
@@ -1102,5 +1425,5 @@ export async function getAttemptForAdmin(actor: SessionUser, attemptId: string) 
     },
   });
   if (!attempt) throw new NotFoundError("Attempt not found.");
-  return attempt;
+  return { ...attempt, responses: attempt.responses.map((r) => ({ ...r, selectedOptionIds: toStringArray(r.selectedOptionIds, "AttemptResponse.selectedOptionIds") })) };
 }

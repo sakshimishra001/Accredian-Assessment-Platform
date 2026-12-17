@@ -9,6 +9,7 @@ import { assignBatchToAssessment, removeCandidate } from "@/server/services/cand
 import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { updateQuestion } from "@/server/services/questions";
 import { assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, createUser, hoursFromNow, mcqSingle, resetDatabase, shortAnswer } from "./helpers";
+import { learnerOptionToken } from "@/server/security/option-tokens";
 
 /*
  * The learner exam flow through its server actions, end to end against assessment_test: exam
@@ -177,8 +178,9 @@ describe("eligibility and start", () => {
     await examLogin(learners[0].email, learners[0].code);
     const candidate = await db.assessmentCandidate.findFirstOrThrow({ where: { assessmentId: assessment.id, learnerId: learners[0].id } });
     await removeCandidate(admin, assessment.id, candidate.id);
-    // Removing the candidate removes their exam password and ends the session it opened.
-    expect(await redirectOf(attempts.startAttemptAction(assessment.id))).toBe("/login");
+    // Removing the candidate removes their exam password and ends the session it opened: learner
+    // actions send a signed-out learner to the learner sign-in page.
+    expect(await redirectOf(attempts.startAttemptAction(assessment.id))).toBe("/learner/login");
     expect(await db.assessmentAttempt.count()).toBe(0);
   });
 
@@ -213,7 +215,7 @@ describe("eligibility and start", () => {
       expect(await redirectOf(attempts.submitAttemptAction(attemptId))).toBe("/forbidden");
     }
     jar.clear();
-    expect(await redirectOf(attempts.submitAttemptAction(attemptId))).toBe("/login");
+    expect(await redirectOf(attempts.submitAttemptAction(attemptId))).toBe("/learner/login");
     expect((await db.assessmentAttempt.findUniqueOrThrow({ where: { id: attemptId } })).status).toBe("IN_PROGRESS");
   });
 });
@@ -266,7 +268,9 @@ describe("answers and autosave", () => {
     ok(await save(5, 1));
     expect(ok(await save(5, 1))).toMatchObject({ saved: 0, ignored: 1 });
     expect(ok(await save(4, 0))).toMatchObject({ saved: 0, ignored: 1 });
-    expect(await db.attemptResponse.findFirstOrThrow({ where: { attemptId } })).toMatchObject({ selectedOptionIds: [single.options[1].id], clientSeq: 5 });
+    // Stored as the option id; compared as the attempt's token the learner sent.
+    const stored = await db.attemptResponse.findFirstOrThrow({ where: { attemptId } });
+    expect({ ...stored, selectedOptionIds: stored.selectedOptionIds.map((id) => learnerOptionToken(attemptId, stored.assessmentQuestionId, id)) }).toMatchObject({ selectedOptionIds: [single.options[1].id], clientSeq: 5 });
     expect(await db.attemptResponse.count()).toBe(1);
   });
 
@@ -338,7 +342,7 @@ describe("submission", () => {
     // A fresh read: the attempt and its answers are persisted exactly as submitted.
     const row = await db.assessmentAttempt.findUniqueOrThrow({ where: { id: attemptId }, include: { responses: { orderBy: { createdAt: "asc" } } } });
     expect(row).toMatchObject({ status: "SUBMITTED", submittedAt: expect.any(Date), learnerId: learners[0].id });
-    expect(row.responses.map((r) => [r.selectedOptionIds, r.textAnswer])).toEqual([
+    expect(row.responses.map((r) => [r.selectedOptionIds.map((id) => learnerOptionToken(attemptId, r.assessmentQuestionId, id)), r.textAnswer])).toEqual([
       [[single.options[1].id], null],
       [[], "Final answer"],
     ]);

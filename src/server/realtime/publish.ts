@@ -1,8 +1,11 @@
 import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { db, type DbTx } from "../db";
-import { learnerNotificationBus, monitoringBus, type MonitoringEvent, type MonitoringEventType } from "./bus";
-import { presenceStore } from "./presence";
+import { databaseProvider } from "../db-provider";
+import { retryTransient, TRANSACTION_RETRY_POLICIES } from "../transaction-retry";
+import type { MonitoringEvent, MonitoringEventType } from "./bus";
+import { activePresenceStore } from "./active-presence";
+import { learnerNotificationTransport, monitoringTransport } from "./transport";
 
 /*
  * Publishing monitoring events only for state that is really in the database. Services emit inside
@@ -36,15 +39,14 @@ function publishSafely(events: MonitoringEvent[]) {
     const key = `${e.type}:${e.assessmentId}:${e.attemptId ?? ""}:${e.evidenceId ?? e.notificationId ?? e.eventId ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    try {
-      // An ended attempt's learner is no longer "online" (presence, phase 6).
-      if (e.attemptId && ATTEMPT_ENDED.has(e.type)) presenceStore.forget(e.attemptId);
-      monitoringBus.publish(e);
-      // A notification also goes to the learner's own exam page (phase 8).
-      if (e.type === "PROCTOR_NOTIFICATION") learnerNotificationBus.publish(e);
-    } catch {
-      // Live updates are best-effort: the database is the source of truth and dashboards also poll.
-    }
+    // Live updates are best-effort: the database is the source of truth and dashboards also poll.
+    // (In-process transport and presence complete before these calls return, as before.)
+    const ignore = () => {};
+    // An ended attempt's learner is no longer "online" (presence, phase 6).
+    if (e.attemptId && ATTEMPT_ENDED.has(e.type)) activePresenceStore().forget(e.attemptId).catch(ignore);
+    monitoringTransport.publish(e).catch(ignore);
+    // A notification also goes to the learner's own exam page (phase 8).
+    if (e.type === "PROCTOR_NOTIFICATION") learnerNotificationTransport.publish(e).catch(ignore);
   }
 }
 
@@ -59,4 +61,18 @@ export async function withMonitoringEvents<T>(work: () => Promise<T>): Promise<T
 /** db.$transaction, with monitoring events emitted inside it published after it commits. */
 export function transaction<T>(fn: (tx: DbTx) => Promise<T>): Promise<T> {
   return withMonitoringEvents(() => db.$transaction(fn));
+}
+
+/**
+ * `transaction`, run again when it fails transiently (deadlock / write conflict on MySQL; see
+ * transaction-retry.ts for the policy — on PostgreSQL it runs exactly once, as before).
+ *
+ * Each attempt is a whole `transaction`: the failed one was rolled back and its monitoring events —
+ * held for the commit — are dropped, never published; only the attempt that commits publishes. Use it
+ * only where `fn` has no effect outside the transaction (no root-`db` writes, storage, emails, network
+ * calls or non-idempotent in-memory state) and can safely run again with fresh reads. `label` names
+ * the operation in retry logs.
+ */
+export function retryableTransaction<T>(label: string, fn: (tx: DbTx) => Promise<T>): Promise<T> {
+  return retryTransient(() => transaction(fn), TRANSACTION_RETRY_POLICIES[databaseProvider], label);
 }

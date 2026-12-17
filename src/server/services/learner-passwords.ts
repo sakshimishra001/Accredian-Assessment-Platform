@@ -8,6 +8,7 @@ import { hashPassword } from "../auth/password";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin } from "../authz";
 import { db } from "../db";
+import { sqlDialect } from "../sql-dialect";
 
 /*
  * Learner passwords: one per learner (User.passwordHash, bcrypt), for all of their assigned
@@ -36,7 +37,7 @@ export function generateUniquePasswords(count: number): string[] {
  * Store the new hashes, all or nothing. Everything slow happens before the transaction opens:
  * the learners were read by the caller, and passwords are generated and bcrypt-hashed here first.
  * The transaction itself is a fixed handful of statements however many learners there are — one
- * UPDATE … FROM (VALUES …) per 1000 learners, one updatedAt stamp, one session delete, one audit
+ * bulk UPDATE per 1000 learners (sqlDialect.setLearnerPasswordHashes), one updatedAt stamp, one session delete, one audit
  * row — instead of up to two round trips per learner, which made a batch reset exceed Prisma's
  * 5 s transaction limit.
  *
@@ -56,14 +57,7 @@ async function setPasswords(actor: SessionUser, learners: { id: string; name: st
     .$transaction(async (tx) => {
       for (let i = 0; i < issued.length; i += UPDATE_CHUNK) {
         const chunk = issued.slice(i, i + UPDATE_CHUNK);
-        const values = Prisma.join(chunk.map((c) => Prisma.sql`(${c.learner.id}::text, ${c.hash}::text, ${c.reset}::boolean)`));
-        const updated = await tx.$executeRaw`
-          UPDATE "users" AS u
-          SET "passwordHash" = v.hash
-          FROM (VALUES ${values}) AS v(id, hash, had_password)
-          WHERE u."id" = v.id
-            AND u."role" = 'LEARNER'
-            AND (v.had_password OR u."passwordHash" IS NULL)`;
+        const updated = await sqlDialect.setLearnerPasswordHashes(tx, chunk.map((c) => ({ id: c.learner.id, hash: c.hash, hadPassword: c.reset })));
         if (updated !== chunk.length) throw new ConflictError("Some learners changed while their passwords were being issued — nothing was changed. Please try again.");
       }
       // updatedAt through Prisma's typed DateTime handling, as the per-learner update used to set it.

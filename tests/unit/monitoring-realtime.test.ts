@@ -1,6 +1,8 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { affectsView, MONITORING_EVENT_TYPES, pollIntervalMs, type MonitoringEvent } from "@/lib/proctoring/monitoring-events";
 import { createMonitoringBus, SubscriberLimitError } from "@/server/realtime/bus";
+import { inProcessTransport } from "@/server/realtime/transport";
 import { createMonitoringStream } from "@/server/realtime/sse";
 
 /*
@@ -9,7 +11,7 @@ import { createMonitoringStream } from "@/server/realtime/sse";
  */
 
 vi.mock("@/server/db", () => ({ db: { $transaction: async <T,>(fn: (tx: unknown) => Promise<T>) => fn({}) } }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
 
 const ev = (type: MonitoringEvent["type"], assessmentId = "exam-A", attemptId: string | null = "att-1"): MonitoringEvent => ({ type, assessmentId, attemptId, at: "2026-10-22T10:00:00.000Z" });
 
@@ -136,7 +138,7 @@ describe("SSE stream", () => {
 
   it("opens with retry + SNAPSHOT, forwards only its assessment's events, sends heartbeats", async () => {
     const bus = createMonitoringBus();
-    const stream = createMonitoringStream({ assessmentId: "exam-A", bus, recheck: async () => true, heartbeatMs: 1000, recheckMs: 60_000, maxLifetimeMs: 600_000, now: () => new Date("2026-10-22T10:00:00Z") });
+    const stream = createMonitoringStream({ assessmentId: "exam-A", transport: inProcessTransport(bus), recheck: async () => true, heartbeatMs: 1000, recheckMs: 60_000, maxLifetimeMs: 600_000, now: () => new Date("2026-10-22T10:00:00Z") });
     const c = collector(stream);
     await vi.advanceTimersByTimeAsync(0);
     expect(c.text()).toMatch(/^retry: 5000\n\nevent: SNAPSHOT\ndata: \{"assessmentId":"exam-A","at":"2026-10-22T10:00:00.000Z"\}\n\n/);
@@ -152,7 +154,7 @@ describe("SSE stream", () => {
   it("the client disconnecting releases the subscription and timers", async () => {
     const bus = createMonitoringBus();
     const abort = new AbortController();
-    const stream = createMonitoringStream({ assessmentId: "exam-A", bus, signal: abort.signal, recheck: async () => true });
+    const stream = createMonitoringStream({ assessmentId: "exam-A", transport: inProcessTransport(bus), signal: abort.signal, recheck: async () => true });
     const c = collector(stream);
     await vi.advanceTimersByTimeAsync(0);
     expect(bus.subscriberCount("exam-A")).toBe(1);
@@ -166,7 +168,7 @@ describe("SSE stream", () => {
   it("lost access (unassigned, signed out, disabled) sends REVOKED and ends the stream", async () => {
     const bus = createMonitoringBus();
     let allowed = true;
-    const stream = createMonitoringStream({ assessmentId: "exam-A", bus, recheck: async () => allowed, recheckMs: 1000 });
+    const stream = createMonitoringStream({ assessmentId: "exam-A", transport: inProcessTransport(bus), recheck: async () => allowed, recheckMs: 1000 });
     const out = readAll(stream);
     await vi.advanceTimersByTimeAsync(1000);
     expect(bus.subscriberCount("exam-A")).toBe(1);
@@ -179,7 +181,7 @@ describe("SSE stream", () => {
 
   it("ends itself after its maximum lifetime (the browser reconnects and is authorized afresh)", async () => {
     const bus = createMonitoringBus();
-    const stream = createMonitoringStream({ assessmentId: "exam-A", bus, recheck: async () => true, maxLifetimeMs: 5000 });
+    const stream = createMonitoringStream({ assessmentId: "exam-A", transport: inProcessTransport(bus), recheck: async () => true, maxLifetimeMs: 5000 });
     const out = readAll(stream);
     await vi.advanceTimersByTimeAsync(5000);
     await out;
@@ -189,7 +191,7 @@ describe("SSE stream", () => {
 
   it("refused subscription (too many connections) ends the stream at once", async () => {
     const bus = createMonitoringBus({ maxPerAssessment: 0 });
-    const text = await readAll(createMonitoringStream({ assessmentId: "exam-A", bus, recheck: async () => true }));
+    const text = await readAll(createMonitoringStream({ assessmentId: "exam-A", transport: inProcessTransport(bus), recheck: async () => true }));
     expect(text).not.toContain("SNAPSHOT");
     expect(vi.getTimerCount()).toBe(0);
   });

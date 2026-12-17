@@ -1110,3 +1110,60 @@ model ProctorNotification {
   @@index([senderUserId, createdAt])
   @@map("proctor_notifications")
 }
+
+// ---------------------------------------------------------------------------
+// Background jobs (Task 3.3, ADR-007)
+// ---------------------------------------------------------------------------
+
+/// Where a background job is in its life.
+/// PENDING: waiting for its run time (new, or waiting for a retry). RUNNING: claimed by a worker that
+/// holds a lease. SUCCEEDED: done. DEAD: given up (attempts used up, or an error that can't be retried);
+/// kept for inspection and never run again automatically.
+enum JobStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  DEAD
+}
+
+/// A durable background job (ADR-007): recorded in the same transaction as the change that needs it,
+/// then claimed and run by a worker. Standalone: no foreign keys, so a job never blocks deleting
+/// what it refers to (its handler must cope with the target being gone). Email delivery is not a
+/// job — communication_logs stays the email outbox.
+model Job {
+  id             String    @id @default(cuid())
+  /// What to run, e.g. "assessment.deadline_sweep": a short identifier the application maps to a
+  /// handler. A string, not an enum, so adding a job type needs no migration on either database.
+  type           String
+  /// The handler's input, kept minimal: identifiers only — never personal data, credentials or file
+  /// contents. Null when the type needs none. No database default (MySQL JSON columns have none).
+  payload        Json?
+  status         JobStatus @default(PENDING)
+  /// Earliest time the job may run (a retry moves it later).
+  runAt          DateTime  @default(now())
+  /// Claims so far, counted when claimed (so a worker that died mid-run still uses one up).
+  attempts       Int       @default(0)
+  /// Set when the job is recorded, from its type's retry policy; no database default.
+  maxAttempts    Int
+  /// The worker instance holding the lease while RUNNING; null otherwise.
+  leaseOwner     String?
+  /// A RUNNING job belongs to leaseOwner until then; afterwards another worker may take it over.
+  leaseExpiresAt DateTime?
+  /// The most recent failure, shortened by the application (never secrets or personal data).
+  lastError      String?
+  /// Idempotency key: a second job with the same key is never recorded. Null for jobs without one.
+  /// Case-sensitive (exact match) on both databases.
+  dedupeKey      String?   @unique
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  /// When the latest attempt started.
+  startedAt      DateTime?
+  /// When the job reached SUCCEEDED or DEAD.
+  completedAt    DateTime?
+
+  /// Polling and scheduled execution: PENDING jobs whose runAt has passed, oldest first.
+  @@index([status, runAt])
+  /// Lease recovery: RUNNING jobs whose lease has expired.
+  @@index([status, leaseExpiresAt])
+  @@map("jobs")
+}

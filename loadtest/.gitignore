@@ -1,0 +1,4 @@
+# Generated per run (run ids, discovered action ids, fixtures) and results — never committed.
+.generated/
+results/
+node_modules/

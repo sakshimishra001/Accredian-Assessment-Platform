@@ -108,6 +108,18 @@ export async function readUpload(request: Request, maxFileBytes: number) {
   return { upload: { name: file.name, data: Buffer.from(await file.arrayBuffer()) }, field };
 }
 
+/** A small JSON body (direct-upload tickets and completions), capped before it is parsed. */
+export async function readJson(request: Request, maxBytes = 16 * 1024): Promise<unknown> {
+  const contentType = request.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().startsWith("application/json")) throw new HttpError(415, "Send JSON.");
+  const body = await readBodyLimited(request, maxBytes);
+  try {
+    return JSON.parse(body.toString("utf8"));
+  } catch {
+    throw new ValidationError("The request is not valid JSON.");
+  }
+}
+
 /**
  * Serve a stored file. Inline only for types the app previews (image, PDF, CSV/text); everything
  * else downloads. The content type is the server's, never sniffed; SVG and text are sandboxed.

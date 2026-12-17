@@ -1,7 +1,8 @@
 import { readSessionToken } from "@/server/auth/current-user";
 import { validateSessionToken } from "@/server/auth/session";
 import { errorResponse, requireApiUser } from "@/server/files/http";
-import { learnerNotificationBus, MAX_LEARNER_STREAMS_PER_ATTEMPT } from "@/server/realtime/bus";
+import { MAX_LEARNER_STREAMS_PER_ATTEMPT } from "@/server/realtime/bus";
+import { learnerNotificationTransport } from "@/server/realtime/transport";
 import { createMonitoringStream, SSE_HEADERS } from "@/server/realtime/sse";
 import { authorizeMyNotificationStream } from "@/server/services/proctor-notifications";
 
@@ -13,8 +14,8 @@ import { authorizeMyNotificationStream } from "@/server/services/proctor-notific
  * ends itself after a few minutes (the browser reconnects). The exam never depends on it: it also
  * polls, and a failed stream changes nothing about the attempt.
  *
- * Single-server: a notification reaches only streams on the server process that stored it; polling
- * covers the rest.
+ * Fan-out: by default a notification reaches only streams on the server process that stored it; with
+ * REDIS_DRIVER=upstash, streams on every instance (Redis pub/sub). Polling covers anything missed.
  */
 
 export const dynamic = "force-dynamic";
@@ -26,7 +27,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/attempts/[at
   try {
     const { attemptId: raw } = await ctx.params;
     const { attemptId, assessmentId } = await authorizeMyNotificationStream(user, raw);
-    if (learnerNotificationBus.subscriberCount(attemptId) >= MAX_LEARNER_STREAMS_PER_ATTEMPT) {
+    if (learnerNotificationTransport.subscriberCount(attemptId) >= MAX_LEARNER_STREAMS_PER_ATTEMPT) {
       return Response.json({ ok: false, error: "Too many open exam pages; notifications are checked periodically instead." }, { status: 503 });
     }
     // Only the session token (a string) is kept, to re-check access while the stream is open.
@@ -35,7 +36,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/attempts/[at
     const stream = createMonitoringStream({
       assessmentId,
       topic: attemptId,
-      bus: learnerNotificationBus,
+      transport: learnerNotificationTransport,
       signal: request.signal,
       recheck: async () => {
         const current = await validateSessionToken(token);

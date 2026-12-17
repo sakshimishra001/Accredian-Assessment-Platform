@@ -1,0 +1,54 @@
+# Docker build context: only what the image build needs. Never secrets, never local state.
+
+# Secrets and local configuration (every .env file, including .env.example — not needed to build)
+.env*
+**/.env*
+*.pem
+*.key
+*.p12
+*.pfx
+**/credentials*.json
+**/*service-account*.json
+**/gcp-*.json
+docker/*.local
+docker/**/*.local
+
+# Dependencies and build output (rebuilt inside the image)
+node_modules
+**/node_modules
+.next
+dist
+out
+build
+coverage
+src/generated
+public/vendor
+*.tsbuildinfo
+next-env.d.ts
+
+# Version control, editors, OS
+.git
+.gitignore
+.github
+.vscode
+.idea
+.claude
+**/.DS_Store
+**/Thumbs.db
+*.log
+npm-debug.log*
+
+# Not needed to build or run
+tests
+docs
+legacy
+loadtest
+README.md
+AGENTS.md
+CLAUDE.md
+docker
+docker-compose.yml
+Dockerfile
+.dockerignore
+vitest*.mts
+eslint.config.mjs

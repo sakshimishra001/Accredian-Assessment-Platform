@@ -5,6 +5,7 @@ import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { buildSnapshot, snapshotDiffers } from "@/lib/questions/snapshot";
 import { questionInputSchema, type QuestionData } from "@/lib/validation/question";
 import { AuditAction, recordAudit } from "../audit";
+import { insensitive } from "../db-filters";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin } from "../authz";
 import { db, type DbTx } from "../db";
@@ -30,12 +31,12 @@ export function buildQuestionWhere(filters: QuestionFilters): Prisma.QuestionWhe
   if (filters.type) where.type = filters.type;
   if (filters.difficulty) where.difficulty = filters.difficulty;
   const topic = filters.topic?.trim();
-  if (topic) where.topic = { equals: topic, mode: "insensitive" };
+  if (topic) where.topic = insensitive({ equals: topic });
   const q = filters.q?.trim();
   if (q) {
     where.OR = [
-      { text: { contains: q, mode: "insensitive" } },
-      { topic: { contains: q, mode: "insensitive" } },
+      { text: insensitive({ contains: q }) },
+      { topic: insensitive({ contains: q }) },
     ];
   }
   return where;

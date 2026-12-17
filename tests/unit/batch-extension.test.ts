@@ -1,3 +1,4 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
@@ -15,7 +16,8 @@ const grants: Row[] = [];
 const audits: Row[] = [];
 const responses = new Map<string, Row>();
 const questions = [{ id: "q1", assessmentId: "exam", snapshot: { type: "MCQ_SINGLE", text: "Pick", options: [{ id: "o1", text: "A" }, { id: "o2", text: "B" }] }, paperQuestion: null, responses: [] }];
-const ANSWER = { responses: [{ assessmentQuestionId: "q1", selectedOptionIds: ["o1"], clientSeq: 1 }] };
+/** The learner's answer for "att-late": option o1, sent as that attempt's option token (learners never send option ids). */
+const answer = () => ({ responses: [{ assessmentQuestionId: "q1", selectedOptionIds: [learnerOptionToken("att-late", "q1", "o1")], clientSeq: 1 }] });
 
 const matches = (row: Row, where: Row) =>
   Object.entries(where).every(([k, v]) => {
@@ -57,14 +59,16 @@ const fakeDb = {
     },
   },
   attemptTimeExtension: { create: async ({ data }: { data: Row }) => void grants.push(data) },
-  auditLog: { create: async ({ data }: { data: Row }) => void audits.push(data) },
+  auditLog: { createMany: async ({ data }: { data: Row[] }) => void audits.push(...data) },
   assessmentQuestion: {
     findMany: async ({ where }: { where: { assessmentId: string; id?: { in: string[] } } }) => questions.filter((q) => q.assessmentId === where.assessmentId && (!where.id || where.id.in.includes(q.id))),
   },
   attemptResponse: {
     findMany: async () => [],
-    findUnique: async () => null,
-    upsert: async ({ create }: { create: Row }) => void responses.set(String(responses.size), create),
+    createMany: async ({ data }: { data: Row[] }) => {
+      for (const d of data) responses.set(String(responses.size), d);
+      return { count: data.length };
+    },
   },
   proctoringEvent: { create: async () => ({ id: "ev-1" }) },
   $transaction: <T,>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
@@ -76,11 +80,13 @@ const fakeDb = {
 
 vi.mock("@/server/db", () => ({ db: fakeDb }));
 vi.mock("@/server/services/evaluation-status", () => ({ setInitialEvaluationStatus: async () => undefined }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("EXAM_OPTION_TOKEN_SECRET", "7e57".repeat(16)); // fixed test-only key for option tokens
 
 const { effectiveDeadline, initialDeadline, getMyAttemptClock, saveResponses, submitAttempt, closeExpiredAttempts } = await import("@/server/services/attempts");
 const { extendAttempts, extendAttempt } = await import("@/server/services/attempt-extension");
 const { findOwnRunningAttempt } = await import("@/server/services/running-attempt");
+const { learnerOptionToken } = await import("@/server/security/option-tokens");
 
 // The production case, in UTC: window 16:00–16:30, 30-minute duration, WINDOW timing.
 const D = "2026-11-02";
@@ -197,14 +203,14 @@ describe("2–5: the extended attempt is valid after 4:30 and closes at the exte
   it("2: after 4:30 the attempt still runs — clock, saving, submitting (server-authoritative)", async () => {
     const after = t("16:45");
     expect(await getMyAttemptClock(learner("leo"), "att-late", after)).toMatchObject({ status: "IN_PROGRESS", remainingSeconds: (2 * 60 + 45) * MIN });
-    await expect(saveResponses(learner("leo"), "att-late", ANSWER, after)).resolves.toMatchObject({ remainingSeconds: (2 * 60 + 45) * MIN });
+    await expect(saveResponses(learner("leo"), "att-late", answer(), after)).resolves.toMatchObject({ remainingSeconds: (2 * 60 + 45) * MIN });
     expect(attempts.get("att-late")!.status).toBe("IN_PROGRESS");
     await submitAttempt(learner("lina"), "att", { responses: [] }, t("17:00"));
     expect(attempts.get("att")).toMatchObject({ status: "SUBMITTED", submittedAt: t("17:00") });
   });
 
   it("3: at the extended deadline the attempt is no longer valid", async () => {
-    await expect(saveResponses(learner("leo"), "att-late", ANSWER, t("19:30"))).rejects.toThrow(/Time is up/);
+    await expect(saveResponses(learner("leo"), "att-late", answer(), t("19:30"))).rejects.toThrow(/Time is up/);
     expect(attempts.get("att-late")!.status).toBe("AUTO_SUBMITTED");
   });
 

@@ -8,13 +8,14 @@ import { hasOptions } from "@/lib/questions/types";
 import type { QuestionSnapshot } from "@/lib/questions/snapshot";
 import { materialDescriptionSchema } from "@/lib/validation/files";
 import { AuditAction, recordAudit } from "../audit";
+import { toStringArray } from "@/lib/json-arrays";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin } from "../authz";
 import { db, type DbTx } from "../db";
 import { malwareScanner } from "../files/scan";
 import { validateUpload, type ValidatedFile } from "../files/validate";
 import { recentlyRecorded } from "../security/recent";
-import { newStorageKey, storage, storageFor } from "../storage";
+import { newStorageKey, storage, storageFor, StorageUnavailableError } from "../storage";
 import { withOpenAttempt } from "./attempts";
 
 /*
@@ -30,25 +31,14 @@ export interface Upload {
 
 const MB = 1024 * 1024;
 
-type StoredMeta = { storageKey: string; storageDriver: string; scanStatus: FileScanStatus; scannedBy: string | null };
+export type StoredMeta = { storageKey: string; storageDriver: string; scanStatus: FileScanStatus; scannedBy: string | null };
 
 /**
  * Scan the bytes (an infected file is refused and nothing is stored), put them in storage, then run
  * `write` (which records the StoredFile). Undo the put if `write` fails.
  */
 async function withStoredObject<T>(actor: SessionUser, purpose: "material" | "answer", v: ValidatedFile, write: (meta: StoredMeta) => Promise<T>): Promise<T> {
-  const result = await malwareScanner().scan(v.data);
-  if (result.status === "INFECTED") {
-    await recordAudit({
-      actorId: actor.id,
-      action: AuditAction.FILE_REJECTED,
-      entityType: "User",
-      entityId: actor.id,
-      metadata: { purpose, fileName: v.fileName, sha256: v.sha256, scanner: result.scanner, signature: result.signature },
-    });
-    throw new ValidationError("This file was flagged by the malware scanner and wasn’t uploaded.", { file: ["Flagged by the malware scanner"] });
-  }
-  const scan = result.status === "CLEAN" ? { scanStatus: FileScanStatus.CLEAN, scannedBy: result.scanner } : { scanStatus: FileScanStatus.NOT_SCANNED, scannedBy: null };
+  const scan = await scanFile(actor, purpose, v);
   const provider = storage();
   const storageKey = newStorageKey(purpose, v.extension);
   await provider.put(storageKey, v.data);
@@ -60,8 +50,45 @@ async function withStoredObject<T>(actor: SessionUser, purpose: "material" | "an
   }
 }
 
-function fileRow(v: ValidatedFile, meta: StoredMeta, purpose: StoredFilePurpose, uploadedById: string) {
+/**
+ * Malware-scan validated bytes: an infected file is audited and refused (ValidationError); otherwise
+ * the scan result to record. Shared by proxied and direct uploads (services/direct-uploads.ts).
+ */
+export async function scanFile(actor: SessionUser, purpose: "material" | "answer", v: ValidatedFile): Promise<Pick<StoredMeta, "scanStatus" | "scannedBy">> {
+  const result = await malwareScanner().scan(v.data);
+  if (result.status === "INFECTED") {
+    await recordAudit({
+      actorId: actor.id,
+      action: AuditAction.FILE_REJECTED,
+      entityType: "User",
+      entityId: actor.id,
+      metadata: { purpose, fileName: v.fileName, sha256: v.sha256, scanner: result.scanner, signature: result.signature },
+    });
+    throw new ValidationError("This file was flagged by the malware scanner and wasn’t uploaded.", { file: ["Flagged by the malware scanner"] });
+  }
+  return result.status === "CLEAN" ? { scanStatus: FileScanStatus.CLEAN, scannedBy: result.scanner } : { scanStatus: FileScanStatus.NOT_SCANNED, scannedBy: null };
+}
+
+function fileRow(v: Omit<ValidatedFile, "data">, meta: StoredMeta, purpose: StoredFilePurpose, uploadedById: string) {
   return { ...meta, fileName: v.fileName, extension: v.extension, mimeType: v.mimeType, sizeBytes: v.sizeBytes, sha256: v.sha256, purpose, uploadedById };
+}
+
+/**
+ * Delete the bytes of a file whose metadata row is already gone. Never throws: a failure — including
+ * a driver that isn't configured on this server — is logged as a structured line naming the file,
+ * driver and object key (opaque; no credentials, URLs or content) so the object can be removed
+ * later, and reported as `false` (never claimed as deleted).
+ */
+export async function deleteStoredObject(fileId: string, driver: string, storageKey: string): Promise<boolean> {
+  try {
+    await storageFor(driver).delete(storageKey);
+    return true;
+  } catch (err) {
+    const reason = err instanceof StorageUnavailableError ? "driver-unavailable" : "delete-failed";
+    const recordedDriver = err instanceof StorageUnavailableError ? err.driver : driver;
+    console.error(JSON.stringify({ evt: "storage.object_not_deleted", fileId, driver: recordedDriver, storageKey, reason }));
+    return false;
+  }
 }
 
 /**
@@ -78,10 +105,8 @@ export async function deleteUnreferencedFiles(fileIds: string[], actorId: string
     const { count } = await db.storedFile.deleteMany({ where: { id, materials: { none: {} }, answerAttachments: { none: {} } } });
     if (count === 0) continue;
     deleted++;
-    await storageFor(file.storageDriver)
-      .delete(file.storageKey)
-      .catch((err) => console.error(`Stored object ${file.storageKey} could not be deleted:`, err));
-    await recordAudit({ actorId, action: AuditAction.FILE_DELETED, entityType: "StoredFile", entityId: id, metadata: { purpose: file.purpose } });
+    const objectDeleted = await deleteStoredObject(id, file.storageDriver, file.storageKey);
+    await recordAudit({ actorId, action: AuditAction.FILE_DELETED, entityType: "StoredFile", entityId: id, metadata: { purpose: file.purpose, objectDeleted } });
   }
   return deleted;
 }
@@ -90,7 +115,7 @@ export async function deleteUnreferencedFiles(fileIds: string[], actorId: string
 // Supporting materials (admin)
 // ---------------------------------------------------------------------------
 
-async function loadDraftPaperItem(tx: DbTx, paperQuestionId: string) {
+export async function loadDraftPaperItem(tx: DbTx, paperQuestionId: string) {
   const item = await tx.paperQuestion.findUnique({ where: { id: paperQuestionId }, select: { id: true, paperId: true, paper: { select: { _count: { select: { assessments: true } } } } } });
   if (!item) throw new NotFoundError("Question not found.");
   if (!canEditPaper(item.paper._count.assessments)) throw new ConflictError(PAPER_IN_USE_MESSAGE);
@@ -100,28 +125,39 @@ async function loadDraftPaperItem(tx: DbTx, paperQuestionId: string) {
 /** Attach a supporting material (image, PDF, Word, Excel/CSV, PowerPoint) to a question or case of a draft paper. */
 export async function addMaterial(actor: SessionUser, paperQuestionId: string, upload: Upload, rawDescription?: unknown) {
   assertAdmin(actor);
-  const description = materialDescriptionSchema.safeParse(rawDescription ?? null);
-  if (!description.success) throw ValidationError.fromZod(description.error);
+  const description = parseMaterialDescription(rawDescription);
   await loadDraftPaperItem(db, paperQuestionId);
   const v = validateUpload(upload, { allowed: MATERIAL_EXTENSIONS, maxBytes: MAX_MATERIAL_MB * MB });
 
-  return withStoredObject(actor, "material", v, (meta) =>
-    db.$transaction(async (tx) => {
-      const item = await loadDraftPaperItem(tx, paperQuestionId);
-      const file = await tx.storedFile.create({ data: fileRow(v, meta, StoredFilePurpose.MATERIAL, actor.id), select: { id: true } });
-      const last = await tx.paperQuestionMaterial.aggregate({ where: { paperQuestionId }, _max: { position: true } });
-      const material = await tx.paperQuestionMaterial.create({
-        data: { paperQuestionId, fileId: file.id, description: description.data, position: (last._max.position ?? 0) + 1 },
-        select: { id: true, description: true, file: { select: { id: true, fileName: true, extension: true, sizeBytes: true, mimeType: true } } },
-      });
-      await tx.questionPaper.update({ where: { id: item.paperId }, data: { updatedById: actor.id } });
-      await recordAudit(
-        { actorId: actor.id, action: AuditAction.MATERIAL_ADDED, entityType: "QuestionPaper", entityId: item.paperId, metadata: { paperQuestionId, fileId: file.id, fileName: v.fileName, sizeBytes: v.sizeBytes } },
-        tx,
-      );
-      return material;
-    }),
-  );
+  return withStoredObject(actor, "material", v, (meta) => recordMaterial(actor, paperQuestionId, v, meta, description));
+}
+
+export const MATERIAL_MAX_BYTES = MAX_MATERIAL_MB * MB;
+
+export function parseMaterialDescription(rawDescription?: unknown) {
+  const description = materialDescriptionSchema.safeParse(rawDescription ?? null);
+  if (!description.success) throw ValidationError.fromZod(description.error);
+  return description.data;
+}
+
+/** Record a stored material (its object is already in place): the draft-paper rule is re-checked in the transaction. */
+export function recordMaterial(actor: SessionUser, paperQuestionId: string, v: Omit<ValidatedFile, "data">, meta: StoredMeta, description: ReturnType<typeof parseMaterialDescription>) {
+  assertAdmin(actor);
+  return db.$transaction(async (tx) => {
+    const item = await loadDraftPaperItem(tx, paperQuestionId);
+    const file = await tx.storedFile.create({ data: fileRow(v, meta, StoredFilePurpose.MATERIAL, actor.id), select: { id: true } });
+    const last = await tx.paperQuestionMaterial.aggregate({ where: { paperQuestionId }, _max: { position: true } });
+    const material = await tx.paperQuestionMaterial.create({
+      data: { paperQuestionId, fileId: file.id, description, position: (last._max.position ?? 0) + 1 },
+      select: { id: true, description: true, file: { select: { id: true, fileName: true, extension: true, sizeBytes: true, mimeType: true } } },
+    });
+    await tx.questionPaper.update({ where: { id: item.paperId }, data: { updatedById: actor.id } });
+    await recordAudit(
+      { actorId: actor.id, action: AuditAction.MATERIAL_ADDED, entityType: "QuestionPaper", entityId: item.paperId, metadata: { paperQuestionId, fileId: file.id, fileName: v.fileName, sizeBytes: v.sizeBytes } },
+      tx,
+    );
+    return material;
+  });
 }
 
 /** Remove a material from a question of a draft paper. The stored file goes too unless another version still uses it. */
@@ -132,6 +168,9 @@ export async function removeMaterial(actor: SessionUser, materialId: string) {
     if (!m) throw new NotFoundError("Material not found.");
     const item = await loadDraftPaperItem(tx, m.paperQuestionId);
     await tx.paperQuestionMaterial.delete({ where: { id: materialId } });
+    // As when adding one: a change to the paper's content gives the paper a new updatedAt (part of
+    // the exam-content cache key).
+    await tx.questionPaper.update({ where: { id: item.paperId }, data: { updatedById: actor.id } });
     await recordAudit({ actorId: actor.id, action: AuditAction.MATERIAL_REMOVED, entityType: "QuestionPaper", entityId: item.paperId, metadata: { materialId, fileId: m.fileId } }, tx);
     return m;
   });
@@ -153,7 +192,7 @@ async function fileRules(tx: DbTx, assessmentId: string, assessmentQuestionId: s
   if (hasOptions((q.snapshot as unknown as QuestionSnapshot).type) || !pq || pq.responseType === ResponseType.TEXT) {
     throw new ValidationError("This question doesn’t accept file uploads.");
   }
-  return pq;
+  return { ...pq, allowedFileTypes: toStringArray(pq.allowedFileTypes, "PaperQuestion.allowedFileTypes") };
 }
 
 /**
@@ -174,37 +213,56 @@ export async function uploadAnswerFile(
   const rules = await fileRules(db, peek.assessmentId, assessmentQuestionId);
   const v = validateUpload(upload, { allowed: rules.allowedFileTypes, maxBytes: rules.maxFileSizeMb * MB });
 
-  let replacedFileId: string | null = null;
-  const result = await withStoredObject(actor, "answer", v, (meta) =>
-    withOpenAttempt(actor, attemptId, now, async (tx, attempt) => {
-      const r = await fileRules(tx, attempt.assessmentId, assessmentQuestionId);
-      const response = await tx.attemptResponse.upsert({
-        where: { attemptId_assessmentQuestionId: { attemptId, assessmentQuestionId } },
-        create: { attemptId, assessmentId: attempt.assessmentId, assessmentQuestionId },
-        update: {},
-        select: { id: true, attachments: { select: { id: true, fileId: true } } },
-      });
-      if (options.replaceAttachmentId) {
-        const old = response.attachments.find((a) => a.id === options.replaceAttachmentId);
-        if (!old) throw new NotFoundError("File to replace not found.");
-        await tx.answerAttachment.delete({ where: { id: old.id } });
-        replacedFileId = old.fileId;
-      } else if (response.attachments.length >= r.maxFiles) {
-        throw new ValidationError(r.maxFiles === 1 ? "This question takes one file. Replace or remove the current file first." : `This question takes at most ${r.maxFiles} files.`, {
-          file: ["Too many files"],
-        });
-      }
-      const file = await tx.storedFile.create({ data: fileRow(v, meta, StoredFilePurpose.ANSWER, actor.id), select: { id: true, fileName: true, extension: true, sizeBytes: true } });
-      const attachment = await tx.answerAttachment.create({ data: { responseId: response.id, fileId: file.id }, select: { id: true } });
-      await recordAudit(
-        { actorId: actor.id, action: AuditAction.ANSWER_FILE_UPLOADED, entityType: "AssessmentAttempt", entityId: attemptId, metadata: { assessmentQuestionId, fileId: file.id, replaced: options.replaceAttachmentId ?? null } },
-        tx,
-      );
-      return { attachmentId: attachment.id, file };
-    }),
-  );
+  const { result, replacedFileId } = await withStoredObject(actor, "answer", v, (meta) => recordAnswerFile(actor, attemptId, assessmentQuestionId, v, meta, options, now));
   if (replacedFileId) await deleteUnreferencedFiles([replacedFileId], actor.id);
   return result;
+}
+
+/** The question's file rules (exported for direct-upload tickets, which must not be laxer). */
+export const answerFileRules = fileRules;
+
+/**
+ * Record a stored answer file (its object is already in place) under the attempt's open-attempt
+ * rules: ownership, lock, deadline (auto-submit), pause, section limits, the question's rules and
+ * file count, or the attachment being replaced. Returns the replaced file for clean-up.
+ */
+export async function recordAnswerFile(
+  actor: SessionUser,
+  attemptId: string,
+  assessmentQuestionId: string,
+  v: Omit<ValidatedFile, "data">,
+  meta: StoredMeta,
+  options: { replaceAttachmentId?: string },
+  now: Date,
+) {
+  let replacedFileId: string | null = null;
+  const result = await withOpenAttempt(actor, attemptId, now, async (tx, attempt) => {
+    const r = await fileRules(tx, attempt.assessmentId, assessmentQuestionId);
+    const response = await tx.attemptResponse.upsert({
+      where: { attemptId_assessmentQuestionId: { attemptId, assessmentQuestionId } },
+      create: { attemptId, assessmentId: attempt.assessmentId, assessmentQuestionId, selectedOptionIds: [] },
+      update: {},
+      select: { id: true, attachments: { select: { id: true, fileId: true } } },
+    });
+    if (options.replaceAttachmentId) {
+      const old = response.attachments.find((a) => a.id === options.replaceAttachmentId);
+      if (!old) throw new NotFoundError("File to replace not found.");
+      await tx.answerAttachment.delete({ where: { id: old.id } });
+      replacedFileId = old.fileId;
+    } else if (response.attachments.length >= r.maxFiles) {
+      throw new ValidationError(r.maxFiles === 1 ? "This question takes one file. Replace or remove the current file first." : `This question takes at most ${r.maxFiles} files.`, {
+        file: ["Too many files"],
+      });
+    }
+    const file = await tx.storedFile.create({ data: fileRow(v, meta, StoredFilePurpose.ANSWER, actor.id), select: { id: true, fileName: true, extension: true, sizeBytes: true } });
+    const attachment = await tx.answerAttachment.create({ data: { responseId: response.id, fileId: file.id }, select: { id: true } });
+    await recordAudit(
+      { actorId: actor.id, action: AuditAction.ANSWER_FILE_UPLOADED, entityType: "AssessmentAttempt", entityId: attemptId, metadata: { assessmentQuestionId, fileId: file.id, replaced: options.replaceAttachmentId ?? null } },
+      tx,
+    );
+    return { attachmentId: attachment.id, file };
+  });
+  return { result, replacedFileId: replacedFileId as string | null };
 }
 
 /** Remove a file from the learner's own open attempt. */
@@ -278,7 +336,10 @@ export async function readFile(actor: SessionUser, fileId: string, meta: { ipAdd
   let data: Buffer;
   try {
     data = await storageFor(file.storageDriver).get(file.storageKey);
-  } catch {
+  } catch (err) {
+    // Still "not found" for the user; a driver missing from this server's configuration is logged
+    // (file id and driver only), since it means STORAGE_READ_DRIVERS is incomplete.
+    if (err instanceof StorageUnavailableError) console.error(JSON.stringify({ evt: "storage.read_unavailable", fileId, driver: err.driver }));
     throw new NotFoundError("File not found.");
   }
   if (!recentlyRecorded(`file:${actor.id}:${fileId}`)) {

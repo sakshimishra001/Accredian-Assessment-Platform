@@ -1,3 +1,4 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MonitoringEvent } from "@/lib/proctoring/monitoring-events";
 import {
@@ -12,6 +13,7 @@ import {
   type LearnerNotification,
 } from "@/lib/proctoring/notifications";
 import { createMonitoringStream } from "@/server/realtime/sse";
+import { inProcessTransport } from "@/server/realtime/transport";
 
 /*
  * Proctor dashboard, phase 8: one-way proctor → learner notifications. The real services run against
@@ -73,7 +75,7 @@ const fakeDb = {
 };
 
 vi.mock("@/server/db", () => ({ db: fakeDb }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
 
 const { sendProctorNotification, listAttemptNotifications, listMyUnreadNotifications, getMyNotification, markNotificationRead, authorizeMyNotificationStream } = await import(
   "@/server/services/proctor-notifications"
@@ -310,7 +312,7 @@ describe("realtime delivery", () => {
     try {
       const abort = new AbortController();
       const read = (attemptId: string) => {
-        const reader = createMonitoringStream({ assessmentId: "exam-A", topic: attemptId, bus: learnerNotificationBus, signal: abort.signal, recheck: async () => true }).getReader();
+        const reader = createMonitoringStream({ assessmentId: "exam-A", topic: attemptId, transport: inProcessTransport(learnerNotificationBus), signal: abort.signal, recheck: async () => true }).getReader();
         let text = "";
         void (async () => {
           for (;;) {

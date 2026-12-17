@@ -30,9 +30,13 @@ import {
 } from "@/lib/validation/assessment";
 import { marksSchema } from "@/lib/validation/common";
 import { AuditAction, recordAudit } from "../audit";
+import { sqlDialect } from "../sql-dialect";
+import { insensitive } from "../db-filters";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin } from "../authz";
 import { db, type DbTx } from "../db";
+import { retryableTransaction } from "../realtime/publish";
+import { closeRunningAttempts } from "./attempt-close";
 import { insertBatchCandidates } from "./candidates";
 
 // ---------------------------------------------------------------------------
@@ -48,10 +52,7 @@ import { insertBatchCandidates } from "./candidates";
 export async function creditPause(tx: DbTx, assessmentId: string, pausedAt: Date, until: Date) {
   const seconds = Math.max(0, Math.ceil((until.getTime() - pausedAt.getTime()) / 1000));
   if (seconds === 0) return { seconds, attempts: 0 };
-  const attempts = await tx.$executeRaw`
-    UPDATE "assessment_attempts"
-       SET "pausedSeconds" = "pausedSeconds" + ${seconds}, "deadlineAt" = "deadlineAt" + make_interval(secs => ${seconds}::int)
-     WHERE "assessmentId" = ${assessmentId} AND "status" = 'IN_PROGRESS' AND "startedAt" <= ${pausedAt}`;
+  const attempts = await sqlDialect.creditPausedAttempts(tx, { assessmentId, pausedAt, seconds });
   return { seconds, attempts };
 }
 
@@ -75,24 +76,57 @@ export async function syncTimeBasedStatuses(now: Date = new Date(), assessmentId
   for (const a of due) {
     const target = timeBasedStatus(a.status, a.startAt, a.endAt, now);
     if (target === a.status) continue;
-    await db.$transaction(async (tx) => {
-      const { count } = await tx.assessment.updateMany({ where: { id: a.id, status: a.status }, data: { status: target, pausedAt: null } });
-      if (count === 0) return; // someone else already moved it
-      // Ended while paused: the pause lasted until the end time (full-duration attempts keep that time).
-      if (a.status === AssessmentStatus.PAUSED && a.pausedAt) await creditPause(tx, a.id, a.pausedAt, a.endAt);
-      await recordAudit(
-        {
-          actorId: null,
-          action: AuditAction.ASSESSMENT_STATUS_CHANGED,
-          entityType: "Assessment",
-          entityId: a.id,
-          metadata: { from: a.status, to: target, trigger: "system" },
-        },
-        tx,
-      );
-    });
+    const key = `${a.id}:${a.status}:${a.pausedAt?.getTime() ?? ""}>${target}`;
+    await sharedStatusMove(key, () =>
+      db.$transaction(async (tx) => {
+        const { count } = await tx.assessment.updateMany({ where: { id: a.id, status: a.status }, data: { status: target, pausedAt: null } });
+        if (count === 0) return; // someone else already moved it
+        // Ended while paused: the pause lasted until the end time (full-duration attempts keep that time).
+        if (a.status === AssessmentStatus.PAUSED && a.pausedAt) await creditPause(tx, a.id, a.pausedAt, a.endAt);
+        await recordAudit(
+          {
+            actorId: null,
+            action: AuditAction.ASSESSMENT_STATUS_CHANGED,
+            entityType: "Assessment",
+            entityId: a.id,
+            metadata: { from: a.status, to: target, trigger: "system" },
+          },
+          tx,
+        );
+      }),
+    );
   }
   return due.length;
+}
+
+/**
+ * Status moves in progress in this process, by assessment, from-state and target. When an exam opens,
+ * every learner pressing Start reads the stale status at once; without this, each opened its own
+ * transaction for a move only one can make. On MySQL those no-op UPDATEs wait for the shared locks that
+ * other learners' attempt inserts hold on the assessment row (InnoDB foreign-key checks), so they held
+ * pool connections until the rest of the burst timed out ("Unable to start a transaction in the given
+ * time"). Concurrent callers now wait for the one move in flight; the conditional UPDATE above stays the
+ * guard across processes. A caller returns only once the move has settled, as before.
+ */
+const statusMovesInFlight = new Map<string, Promise<void>>();
+
+async function sharedStatusMove(key: string, move: () => Promise<void>, retried = false): Promise<void> {
+  const inFlight = statusMovesInFlight.get(key);
+  if (inFlight) {
+    try {
+      return await inFlight;
+    } catch (err) {
+      // Someone else's attempt at the move failed: try it once more (as every caller did before).
+      if (retried) throw err;
+      if (statusMovesInFlight.get(key) === inFlight) statusMovesInFlight.delete(key);
+      return sharedStatusMove(key, move, true);
+    }
+  }
+  const run = move().finally(() => {
+    if (statusMovesInFlight.get(key) === run) statusMovesInFlight.delete(key);
+  });
+  statusMovesInFlight.set(key, run);
+  return run;
 }
 
 // ---------------------------------------------------------------------------
@@ -113,7 +147,7 @@ export async function listAssessments(actor: SessionUser, filters: AssessmentLis
   if (filters.status) where.status = filters.status;
   else if (!filters.includeArchived) where.status = { not: AssessmentStatus.ARCHIVED };
   const q = filters.q?.trim();
-  if (q) where.name = { contains: q, mode: "insensitive" };
+  if (q) where.name = insensitive({ contains: q });
 
   const [rows, statusCounts] = await Promise.all([
     db.assessment.findMany({
@@ -835,9 +869,9 @@ export async function listAddableQuestions(
     type: filters.type && allowedTypes.includes(filters.type) ? filters.type : { in: allowedTypes },
   };
   const q = filters.q?.trim();
-  if (q) where.OR = [{ text: { contains: q, mode: "insensitive" } }, { topic: { contains: q, mode: "insensitive" } }];
+  if (q) where.OR = [{ text: insensitive({ contains: q }) }, { topic: insensitive({ contains: q }) }];
   const topic = filters.topic?.trim();
-  if (topic) where.topic = { equals: topic, mode: "insensitive" };
+  if (topic) where.topic = insensitive({ equals: topic });
 
   const rows = await db.question.findMany({
     where,
@@ -866,7 +900,8 @@ export async function transitionAssessment(
   await syncTimeBasedStatuses(now, id);
 
   const counts = to === AssessmentStatus.RESULT_READY ? await attemptCounts(db, id, now) : undefined;
-  return db.$transaction(async (tx) => (await applyTransition(tx, actor, id, to, now, counts)).after);
+  // `transaction`: live updates (attempts closed by "End now") are published only after the commit.
+  return retryableTransaction("assessment.transition", async (tx) => (await applyTransition(tx, actor, id, to, now, counts)).after);
 }
 
 /** Check and apply one manual status change inside a transaction (the lifecycle decides what is allowed). */
@@ -881,9 +916,18 @@ async function applyTransition(tx: DbTx, actor: SessionUser, id: string, to: Ass
   if (a.status === AssessmentStatus.ACTIVE && to === AssessmentStatus.ENDED) data.endAt = now;
   if (to === AssessmentStatus.PUBLISHED) data.publishedAt = now;
   if (to === AssessmentStatus.ARCHIVED) data.archivedAt = now;
+  // Leaving DRAFT freezes the questions: give the frozen content a new version (the exam-content
+  // cache key, services/exam-content-cache.ts), explicitly and strictly later than any earlier one,
+  // so content edited while it was a draft can never be served from an entry of an earlier version.
+  if (a.status === AssessmentStatus.DRAFT) data.updatedAt = new Date(Math.max(Date.now(), a.updatedAt.getTime() + 1));
 
   const { count } = await tx.assessment.updateMany({ where: { id, status: a.status }, data });
   if (count === 0) throw new ConflictError("The assessment changed status in the meantime. Reload and try again.");
+
+  // "End now" closes every running attempt now, in both timing modes — a FULL_DURATION attempt's own
+  // deadline (or an extension) would otherwise keep it open. The automatic end of the window (system
+  // trigger, `syncTimeBasedStatuses`) doesn't come here: FULL_DURATION attempts then run their full time.
+  const closedAttempts = a.status === AssessmentStatus.ACTIVE && to === AssessmentStatus.ENDED ? await closeRunningAttempts(tx, id, now, actor.id) : null;
 
   await recordAudit(
     {
@@ -891,7 +935,7 @@ async function applyTransition(tx: DbTx, actor: SessionUser, id: string, to: Ass
       action: AuditAction.ASSESSMENT_STATUS_CHANGED,
       entityType: "Assessment",
       entityId: id,
-      metadata: { from: a.status, to, trigger: "manual" },
+      metadata: { from: a.status, to, trigger: "manual", ...(closedAttempts ? { closedAttempts: closedAttempts.length } : {}) },
     },
     tx,
   );

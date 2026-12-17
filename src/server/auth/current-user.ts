@@ -3,6 +3,7 @@ import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import { SESSION_COOKIE_NAME } from "@/lib/auth/constants";
 import { env } from "../env";
+import { validIpAddress } from "./client-ip";
 import { validateSessionToken, type RequestMeta, type SessionUser } from "./session";
 
 export async function readSessionToken(): Promise<string | undefined> {
@@ -37,7 +38,8 @@ export async function getRequestMeta(): Promise<RequestMeta> {
   const h = await headers();
   const forwarded = env().TRUST_PROXY ? h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") : null;
   return {
-    ipAddress: forwarded || null,
+    // Only a valid IPv4/IPv6 address is used or stored; anything else (a malformed header) is null.
+    ipAddress: validIpAddress(forwarded),
     userAgent: h.get("user-agent"),
   };
 }
