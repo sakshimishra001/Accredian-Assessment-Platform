@@ -1,16 +1,16 @@
 /**
- * Compile the production command-line scripts into self-contained ES modules in dist/scripts, for the
- * database target DB_PROVIDER selects (config/database-target.cjs; read like `next build` reads it) —
- * the same Prisma client and driver adapter as `next build` in the same environment. Run at image build time, next to `npm run build`:
+ * Compile the production command-line scripts into self-contained ES modules in dist/scripts, with the
+ * same Prisma client (MySQL) and driver adapter as `next build`. Run at image build time, next to
+ * `npm run build`:
  *
- *   npm run build:scripts                     (DB_PROVIDER=mysql for a MySQL image)
+ *   npm run build:scripts
  *   node dist/scripts/job-worker.mjs          (npm run jobs:start)
  *   node dist/scripts/outbox-worker.mjs       (npm run outbox:start)
  *   node dist/scripts/create-admin.mjs …      (npm run staff:create-admin:start -- --email … --name …)
  *
  * Application code is bundled; npm packages stay external and must be production `dependencies` —
  * the build fails otherwise, so a production install (npm ci --omit=dev) can run the output without
- * tsx, dotenv or the Prisma CLI. Builds for MySQL must not reach the PostgreSQL driver, and the reverse.
+ * tsx, dotenv or the Prisma CLI. The PostgreSQL driver packages (pg, @prisma/adapter-pg) are refused.
  */
 import { createRequire, builtinModules } from "node:module";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -18,7 +18,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const { databaseTarget, databaseTargetTsconfig } = require("../config/database-target.cjs");
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -46,11 +45,8 @@ export const BUNDLED_PACKAGES = new Set([
   "server-only",
 ]);
 
-/** Packages that must never be reachable from a build for the other database. */
-export const FORBIDDEN_PACKAGES = {
-  mysql: ["pg", "@prisma/adapter-pg"],
-  postgresql: [],
-};
+/** Packages that must never be reachable from the scripts (PostgreSQL drivers: MySQL is the only database). */
+export const FORBIDDEN_PACKAGES = ["pg", "@prisma/adapter-pg"];
 
 const builtins = new Set([...builtinModules, ...builtinModules.map((m) => `node:${m}`)]);
 
@@ -86,22 +82,22 @@ export function externalSpecifier(specifier, from = root) {
 }
 
 /**
- * What the output requires at run time that a production install wouldn't provide, and any package
- * that is forbidden for this target. `externals` are the bare specifiers esbuild left external.
+ * What the output requires at run time that a production install wouldn't provide, and any forbidden
+ * package. `externals` are the bare specifiers esbuild left external.
  */
-export function dependencyProblems(externals, { dependencies, target }) {
+export function dependencyProblems(externals, { dependencies }) {
   const problems = [];
   for (const specifier of externals) {
     if (builtins.has(specifier)) continue;
     const name = packageName(specifier);
-    if (FORBIDDEN_PACKAGES[target].includes(name)) problems.push(`${name} is reachable from a ${target} build`);
+    if (FORBIDDEN_PACKAGES.includes(name)) problems.push(`${name} is reachable from the scripts (MySQL is the only database)`);
     else if (!(name in dependencies)) problems.push(`${name} is required at run time but is not a production dependency in package.json`);
   }
   return [...new Set(problems)];
 }
 
-/** esbuild options for one target (exported for tests; no I/O). */
-export function buildOptions(target, externalSpecifiers) {
+/** esbuild options (exported for tests; no I/O). */
+export function buildOptions(externalSpecifiers) {
   return {
     absWorkingDir: root,
     entryPoints: Object.fromEntries(Object.entries(ENTRY_POINTS).map(([name, file]) => [name, path.join(root, file)])),
@@ -112,8 +108,8 @@ export function buildOptions(target, externalSpecifiers) {
     format: "esm",
     target: "node22",
     sourcemap: true,
-    // `@/…` (including the target's Prisma client and driver adapter) resolves through these paths.
-    tsconfig: path.join(root, databaseTargetTsconfig(target)),
+    // `@/…` (including the Prisma client and driver adapter) resolves through tsconfig.json's paths.
+    tsconfig: path.join(root, "tsconfig.json"),
     logLevel: "warning",
     metafile: true,
     // CommonJS code bundled into an ES module (dotenv) calls require() for Node built-ins.
@@ -137,23 +133,19 @@ export function buildOptions(target, externalSpecifiers) {
 }
 
 async function main() {
-  // Read DB_PROVIDER exactly as `next build` does (environment, then .env.production.local, .env.local,
-  // .env.production, .env), so the scripts and the web build always target the same database.
-  require("@next/env").loadEnvConfig(root, false, { info: () => {}, error: console.error });
-  const target = databaseTarget();
   const { build } = await import("esbuild");
   const { dependencies = {} } = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
   rmSync(path.join(root, OUT_DIR), { recursive: true, force: true });
   const externals = new Set();
-  await build(buildOptions(target, externals));
-  const problems = dependencyProblems(externals, { dependencies, target });
+  await build(buildOptions(externals));
+  const problems = dependencyProblems(externals, { dependencies });
   if (problems.length) {
-    console.error(`build:scripts (${target}) failed:\n${problems.map((p) => `  - ${p}`).join("\n")}`);
+    console.error(`build:scripts failed:\n${problems.map((p) => `  - ${p}`).join("\n")}`);
     process.exit(1);
   }
   const packages = [...new Set([...externals].filter((s) => !builtins.has(s)).map(packageName))].sort();
   writeFileSync(path.join(root, OUT_DIR, RUNTIME_MANIFEST), `${JSON.stringify(runtimeManifest(packages, dependencies), null, 2)}\n`);
-  console.log(`build:scripts: ${Object.keys(ENTRY_POINTS).join(", ")} → ${OUT_DIR} for ${target}; runtime packages: ${packages.join(", ")}`);
+  console.log(`build:scripts: ${Object.keys(ENTRY_POINTS).join(", ")} → ${OUT_DIR}; runtime packages: ${packages.join(", ")}`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

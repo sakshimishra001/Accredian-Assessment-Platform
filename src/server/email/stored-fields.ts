@@ -1,7 +1,7 @@
 /**
  * Size limits of the email outbox columns that are fixed-length on MySQL (`CommunicationLog`).
- * PostgreSQL's `text` has no limit, but MySQL in strict mode rejects a longer value — the whole
- * email would fail to be recorded — so values are fitted before they are written, on both databases.
+ * MySQL in strict mode rejects a longer value — the whole email would fail to be recorded — so values
+ * are fitted before they are written.
  *
  * Lengths count characters (Unicode code points), as MySQL's VARCHAR(n) does, not JavaScript's
  * UTF-16 units: an emoji counts once and is never cut in half.

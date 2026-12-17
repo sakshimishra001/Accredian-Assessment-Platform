@@ -1,0 +1,76 @@
+# Cloud Build: build and push the three production images (Dockerfile targets web, worker, migrate)
+# to Artifact Registry, for linux/amd64 (Cloud Run). Guide: docs/deployment/DOCKER.md.
+#
+#   gcloud builds submit --config cloudbuild.yaml \
+#     --substitutions=_AR_LOCATION=<region>,_AR_REPOSITORY=<repository>,_IMAGE_TAG=<tag> .
+#
+# Images: <_AR_LOCATION>-docker.pkg.dev/<project>/<_AR_REPOSITORY>/accredian-assessment-{web,worker,migrate}:<_IMAGE_TAG>
+# The project is the build's own ($PROJECT_ID). No secret, credential or database URL is needed or
+# accepted at build time: the runtime configuration is validated when a container starts, and the
+# migrate image reads MYSQL_DIRECT_URL only when it runs.
+#
+# The three builds run in order on one builder, so the shared stages (deps, build) are built once and
+# reused from the local layer cache by the next target.
+
+substitutions:
+  _AR_LOCATION: ""
+  _AR_REPOSITORY: ""
+  _IMAGE_TAG: ""
+
+steps:
+  # Refuse to build without an explicit registry and tag (a tag is never inferred or defaulted).
+  - id: check-substitutions
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -ceu
+      - |
+        for pair in "_AR_LOCATION=${_AR_LOCATION}" "_AR_REPOSITORY=${_AR_REPOSITORY}" "_IMAGE_TAG=${_IMAGE_TAG}"; do
+          if [ -z "$${pair#*=}" ]; then echo "Set $${pair%%=*} with --substitutions" >&2; exit 1; fi
+        done
+        if ! printf '%s' "${_IMAGE_TAG}" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'; then
+          echo "_IMAGE_TAG is not a valid image tag" >&2; exit 1
+        fi
+
+  - id: build-web
+    name: gcr.io/cloud-builders/docker
+    env: ["DOCKER_BUILDKIT=1"]
+    args:
+      - build
+      - --platform=linux/amd64
+      - --target=web
+      - --tag=${_AR_LOCATION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPOSITORY}/accredian-assessment-web:${_IMAGE_TAG}
+      - .
+
+  - id: build-worker
+    name: gcr.io/cloud-builders/docker
+    env: ["DOCKER_BUILDKIT=1"]
+    args:
+      - build
+      - --platform=linux/amd64
+      - --target=worker
+      - --tag=${_AR_LOCATION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPOSITORY}/accredian-assessment-worker:${_IMAGE_TAG}
+      - .
+
+  - id: build-migrate
+    name: gcr.io/cloud-builders/docker
+    env: ["DOCKER_BUILDKIT=1"]
+    args:
+      - build
+      - --platform=linux/amd64
+      - --target=migrate
+      - --tag=${_AR_LOCATION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPOSITORY}/accredian-assessment-migrate:${_IMAGE_TAG}
+      - .
+
+# Pushed once every step has succeeded; the build's results record each image's digest (deploy by digest).
+images:
+  - ${_AR_LOCATION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPOSITORY}/accredian-assessment-web:${_IMAGE_TAG}
+  - ${_AR_LOCATION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPOSITORY}/accredian-assessment-worker:${_IMAGE_TAG}
+  - ${_AR_LOCATION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPOSITORY}/accredian-assessment-migrate:${_IMAGE_TAG}
+
+options:
+  # next build needs more memory and CPU than the default builder.
+  machineType: E2_HIGHCPU_8
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: 3600s

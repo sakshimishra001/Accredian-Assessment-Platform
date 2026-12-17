@@ -16,7 +16,7 @@ import { createFakeRedis } from "../support/fake-redis";
 import { FAKE_UPSTASH_TOKEN, FAKE_UPSTASH_URL, fakeUpstashRest } from "../support/fake-upstash-rest";
 import { testDatabaseEnv, testDatabaseUrl } from "../support/test-database-env";
 
-/** A valid URL for the provider under test (process.env.DB_PROVIDER); nothing connects. */
+/** A valid MySQL URL; nothing connects. */
 const DB = testDatabaseUrl();
 const URL_ = FAKE_UPSTASH_URL;
 const TOKEN = FAKE_UPSTASH_TOKEN;

@@ -1,0 +1,9 @@
+{
+  // `next build` type-checks with this file (next.config.ts). It is tsconfig.json without code that is
+  // never part of the web, worker or migration targets (`npm run typecheck` checks everything):
+  // - tests/integration: integration tests;
+  // - scripts/loadtest and loadtest: load-test tooling (npm run loadtest:*);
+  // - docs/implementation/phase-3a/spikes: research scripts.
+  "extends": "./tsconfig.json",
+  "exclude": ["node_modules", "legacy", "loadtest", "scripts/loadtest", "docs/implementation/phase-3a/spikes", "tests/integration"]
+}

@@ -80,7 +80,7 @@ const fakeDb = {
 
 vi.mock("@/server/db", () => ({ db: fakeDb }));
 vi.mock("@/server/services/evaluation-status", () => ({ setInitialEvaluationStatus: async () => undefined }));
-vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 vi.stubEnv("EXAM_OPTION_TOKEN_SECRET", "7e57".repeat(16)); // fixed test-only key for option tokens
 
 const { effectiveDeadline, initialDeadline, getMyAttemptClock, saveResponses, submitAttempt, closeExpiredAttempts } = await import("@/server/services/attempts");

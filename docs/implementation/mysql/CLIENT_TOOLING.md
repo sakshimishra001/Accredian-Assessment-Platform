@@ -1,70 +1,46 @@
-# MySQL Prisma client and two-client development workflow (Task 2.6)
+# Prisma client and database configuration
 
-Status: the MySQL client is **generated, type-checked and unit-tested with a mocked database**. Since
-Task 2.7 the client factory (`src/server/db.ts`) can use it: `DB_PROVIDER` selects the adapter. The
-**active environment is still PostgreSQL**, and no MySQL database has been connected to.
+**MySQL 8.4 is the application's only database.** Stage 1 (2026-12-17) made it canonical; Stage 2
+(2026-12-17) removed the PostgreSQL schema, migrations, generated client, driver (`pg`,
+`@prisma/adapter-pg`), the `DB_PROVIDER` switch and the build-target aliases
+(`config/database-target.cjs`, `scripts/run-ts.mjs`, `tsconfig.postgresql.json`,
+`vitest.postgresql.config.mts`).
 
-## The two clients
+## Files and commands
 
-|  | PostgreSQL (active) | MySQL (prepared) |
-|---|---|---|
-| Schema | `prisma/schema.prisma` | `prisma/mysql/schema.prisma` |
-| Prisma config | `prisma.config.ts` | `prisma/mysql/prisma.config.ts` |
-| Generated client | `src/generated/prisma` | `src/generated/prisma-mysql` |
-| Generate | `npm run db:generate` (also runs on `postinstall`) | `npm run db:generate:mysql` |
-| Driver adapter | `@prisma/adapter-pg` + `pg` | `@prisma/adapter-mariadb` 7.10.0 + `mariadb` 3.4.5 (selected with `DB_PROVIDER=mysql`) |
-| Type-check | `npm run typecheck` (`tsconfig.json`) | `npm run typecheck:mysql` (`tsconfig.mysql.json`) |
-| Unit tests | `npm run test:unit` (`vitest.config.mts`) | `npm run test:unit:mysql` (`vitest.mysql.config.mts`) |
-| Integration tests | `npm run test:integration` (PostgreSQL test database) | not yet: needs a MySQL test database (Tasks 2.8 and 2.9) |
+| | |
+|---|---|
+| Schema | `prisma/schema.prisma` |
+| Migrations | `prisma/migrations` (`provider = "mysql"`) |
+| Prisma config | `prisma.config.ts` (reads only `MYSQL_DIRECT_URL`) |
+| Generated client | `src/generated/prisma` (git-ignored) |
+| Generate | `npm run db:generate` (also runs on `postinstall`) |
+| Driver module | `src/server/db-driver.ts` (`@prisma/adapter-mariadb` + `mariadb`) |
+| Type-check | `npm run typecheck` (`tsconfig.json`); `next build` uses `tsconfig.build.json` |
+| Unit tests | `npm run test:unit` (`vitest.config.mts`, project `unit`) |
+| Integration tests | `npm run test:integration` (disposable MySQL `assessment_test`, `MYSQL_TEST_DATABASE_URL`) |
+| Migrations / seed | `npm run db:deploy`, `db:status`, `db:migrate`, `db:seed`, `db:reset` |
+| Local database | `npm run db:up` / `db:down` (the `mysql` service of `docker/compose.mysql.yml`) |
 
-Both generated folders are git-ignored. Each is regenerated from its schema.
-
-**After a fresh clone or `npm install`:** `postinstall` regenerates only the PostgreSQL client. Run
-`npm run db:generate:mysql` before using any of the MySQL commands.
-
-## How the application is checked against MySQL without changing imports
-
-Application code imports the client through the alias `@/generated/prisma/…`:
-`@/generated/prisma/client` (29 imports) and `@/generated/prisma/enums` (105 imports).
-- `tsconfig.mysql.json` and `vitest.mysql.config.mts` map that one alias to
-  `src/generated/prisma-mysql`. Everything else resolves as usual.
-- Production imports don't change.
-- **Exception:** files that import the client by relative path still use the PostgreSQL client:
-  - `prisma/seed.ts` (the PostgreSQL seed, which builds its own `PrismaPg`);
-  - `scripts/dev-exam-password.ts` (enums only, identical in both clients).
-
-## Provider selection at runtime (Task 2.7)
-
-- **`DB_PROVIDER`** (`postgresql` by default, or `mysql`) is the only source of truth. It's read by
-  `src/server/db-provider.ts`, re-exported by the client factory `src/server/db.ts`, and used by the
-  SQL dialect (`sql-dialect/index.ts`) and the filter helper (`db-filters.ts`). Nothing infers the
-  provider from the generated client's exports.
-- **The factory picks the adapter:** `PrismaPg` (unchanged) or `PrismaMariaDb` with the settings in
-  `src/server/db-mysql-config.ts`.
-- **The generated client still comes from the build.** `@/generated/prisma` resolves to the
-  PostgreSQL client with `tsconfig.json` and to the MySQL client with `tsconfig.mysql.json`.
-- **A mismatch fails at startup.** Prisma refuses an adapter whose database differs from the compiled
-  client's schema ("… is not compatible with the provider …"). The factory adds a hint naming
-  `DB_PROVIDER` and the generate command. So `DB_PROVIDER=mysql` with today's PostgreSQL build stops
-  at startup rather than misbehaving.
-- **Running the app itself on MySQL (cutover):**
-  - build with `@/generated/prisma` resolved to the MySQL client;
-  - set `DB_PROVIDER=mysql` and a `mysql://` `DATABASE_URL`.
-
-  How the Next.js build selects the alias (for example `typescript.tsconfigPath`) still has to be
-  decided and verified. That isn't done yet.
+TypeScript scripts run with `tsx` directly; `@/generated/prisma/…` and `@/server/db-driver` resolve
+through the ordinary `@/*` path. No module aliases exist.
 
 ## Environment variables
 
-| Variable | Needed for | Notes |
+| Variable | Used by | Notes |
 |---|---|---|
-| `DB_PROVIDER` | The app | `postgresql` (default) or `mysql`. Must match the client the app is built with. `test:unit:mysql` sets it to `mysql` |
-| `DATABASE_URL` | The app | PostgreSQL: `postgresql://…` (unchanged). MySQL: `mysql://user:password@host:3306/database`, with no query parameters (driver settings are fixed in code) |
-| `DB_POOL_MAX` | The app, MySQL only | Connections per process, 1–50. Default 5 (web instance); set 10 for the outbox worker (capacity analysis) |
-| `CLOUD_SQL_INSTANCE_CONNECTION_NAME` | Reserved | For the future Cloud SQL connector with IAM authentication. **Setting it is refused** until that's implemented |
-| — | `db:generate:mysql`, `typecheck:mysql`, `test:unit:mysql` | None needed. Generation reads only the schema |
-| `MYSQL_DIRECT_URL` | Future MySQL migration commands (`prisma migrate …` with `prisma/mysql/prisma.config.ts`) | Read only by the MySQL Prisma config, never by the app. Don't set it to a shared or hosted database |
-| `DIRECT_URL`, `TEST_DATABASE_URL` | PostgreSQL, unchanged | — |
+| `DATABASE_URL` | The app, seed | `mysql://user:password@host:3306/database`, no query parameters. Any other scheme is refused at startup |
+| `MYSQL_DIRECT_URL` | Prisma CLI only (`prisma.config.ts`; `npm run db:*`; the `migrate` image) | An account allowed to change the schema. Never read by the app. The CLI never falls back to `DATABASE_URL` or `DIRECT_URL` |
+| `MYSQL_TEST_DATABASE_URL` | Integration tests | Must be the local disposable `assessment_test` (checked by `tests/integration/test-database-guard.ts`) |
+| `DB_POOL_MAX`, `MYSQL_TLS`, `MYSQL_TLS_CA` | The app | See `src/server/db-mysql-config.ts` |
+| `CLOUD_SQL_INSTANCE_CONNECTION_NAME` | Reserved | Refused until the Cloud SQL connector is implemented |
+| `DB_PROVIDER`, `DIRECT_URL`, `TEST_DATABASE_URL` | Nothing | Former PostgreSQL settings; ignored if still set. Remove them from local `.env` files |
+
+---
+
+**The sections below are historical (Task 2.6, when PostgreSQL was the active database and the
+MySQL client lived in `src/generated/prisma-mysql`); the PostgreSQL code they mention no longer exists.** Commands and file names in them refer to that
+layout; use the tables above for the current one.
 
 ## Results of the first real type-check (`npm run typecheck:mysql`)
 

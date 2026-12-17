@@ -22,7 +22,7 @@ import { scheduleRecurringJob } from "@/server/jobs/scheduler";
 import { PermanentJobError, type JobHandler, type JobLease } from "@/server/jobs/types";
 
 /*
- * The client is the APPLICATION's own (`@/server/db`: DB_PROVIDER=mysql → PrismaMariaDb with
+ * The client is the APPLICATION's own (`@/server/db`: PrismaMariaDb with
  * mysqlPoolConfig() from src/server/db-mysql-config.ts), so these tests also exercise the app's
  * connection settings. Validation first found two defects there with mariadb 3.4.5 on MySQL 8.4.13 —
  * minimumIdle 0 never opened a connection, and sessionVariables never applied READ COMMITTED — fixed
@@ -132,7 +132,7 @@ describe("MySQL connection settings (app config, real server)", () => {
   });
 
   it("the app's startup session check passes against the real server", async () => {
-    expect(await verifyDatabaseSession({ NODE_ENV: "test", DB_PROVIDER: "mysql", DATABASE_URL: process.env.DATABASE_URL })).toBe("checked");
+    expect(await verifyDatabaseSession({ NODE_ENV: "test", DATABASE_URL: process.env.DATABASE_URL })).toBe("checked");
   });
 
   it("regression: the driver's sessionVariables option alone leaves the session REPEATABLE-READ", async () => {

@@ -16,7 +16,7 @@ import { findOwnRunningAttempt } from "./running-attempt";
  *
  * Writing — the learner, for their own running attempt only, and only when that kind of evidence is
  * switched on for the assessment. The image goes to private object storage under a server-generated
- * key (proctoring/assessment/<id>/attempt/<id>/<camera|screen>/<uuid>.jpg); PostgreSQL keeps only
+ * key (proctoring/assessment/<id>/attempt/<id>/<camera|screen>/<uuid>.jpg); the database keeps only
  * metadata (never the image, never the learner's name or email). The server's clock is the capture
  * time. At most one snapshot per type per minute and a fixed number per attempt are accepted, so
  * storage can't be flooded. Nothing here locks the attempt row: it can never hold up autosave,

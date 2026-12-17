@@ -11,7 +11,7 @@ import { assignBatchToAssessment } from "@/server/services/candidates";
 import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { addPaperGroup, addPaperQuestion, addSection, createQuestionPaper } from "@/server/services/question-papers";
 import { getAttemptResult } from "@/server/services/results";
-import { assessmentInput, createActor, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase } from "./helpers";
+import { assessmentInput, createActor, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase, storedOptionIds } from "./helpers";
 
 /*
  * Learners never see option ids: every exam payload carries opaque, per-attempt option tokens
@@ -192,7 +192,7 @@ describe("opaque option tokens", () => {
     // Stored and scored as option ids: the right options of the paper.
     const snaps = await s.snapshots();
     const realOf = (aq: string, text: string) => snaps.get(aq)!.find((o) => o.text === text)!.id;
-    const stored = new Map((await db.attemptResponse.findMany({ where: { attemptId: view.attempt.id } })).map((r) => [r.assessmentQuestionId, [...r.selectedOptionIds].sort()]));
+    const stored = new Map((await db.attemptResponse.findMany({ where: { attemptId: view.attempt.id } })).map((r) => [r.assessmentQuestionId, [...storedOptionIds(r.selectedOptionIds)].sort()]));
     expect(stored.get(q.Single.assessmentQuestionId)).toEqual([realOf(q.Single.assessmentQuestionId, "o2")]);
     expect(stored.get(q.Multi.assessmentQuestionId)).toEqual([realOf(q.Multi.assessmentQuestionId, "o1"), realOf(q.Multi.assessmentQuestionId, "o4")].sort());
     expect(stored.get(q["Case MCQ"].assessmentQuestionId)).toEqual([realOf(q["Case MCQ"].assessmentQuestionId, "o1")]);

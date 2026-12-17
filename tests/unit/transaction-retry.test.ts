@@ -6,18 +6,17 @@ import { describe, expect, it, vi } from "vitest";
 import { DriverAdapterError } from "@prisma/driver-adapter-utils";
 import { Prisma } from "@/generated/prisma/client";
 import { ConflictError, ValidationError } from "@/lib/errors";
-import { backoffMs, retryTransient, TRANSACTION_RETRY_POLICIES, transientKind, type RetryPolicy } from "@/server/transaction-retry";
+import { backoffMs, retryTransient, TRANSACTION_RETRY_POLICY, transientKind, type RetryPolicy } from "@/server/transaction-retry";
 
 const known = (code: string, cause?: Record<string, unknown>) =>
   new Prisma.PrismaClientKnownRequestError("db error", { code, clientVersion: "7.10.0", meta: cause ? { driverAdapterError: new DriverAdapterError(cause as never) } : undefined });
 
-/** As produced from MySQL 1213 / PostgreSQL 40001 or 40P01 (adapter kind TransactionWriteConflict → P2034). */
+/** As produced from MySQL 1213 (adapter kind TransactionWriteConflict → P2034). */
 const deadlock = () => known("P2034", { kind: "TransactionWriteConflict", originalCode: "1213", originalMessage: "Deadlock found when trying to get lock" });
 /** As produced from MySQL 1205 (no Prisma code: adapter kind "mysql" → P2039 "Database error"). */
 const lockWaitTimeout = () => known("P2039", { kind: "mysql", code: 1205, originalCode: "1205", originalMessage: "Lock wait timeout exceeded", message: "Lock wait timeout exceeded", state: "HY000" });
 
-const MYSQL = TRANSACTION_RETRY_POLICIES.mysql;
-const POSTGRES = TRANSACTION_RETRY_POLICIES.postgresql;
+const MYSQL = TRANSACTION_RETRY_POLICY;
 
 /** A retry harness with recorded sleeps/logs and a fixed jitter. */
 function harness() {
@@ -27,7 +26,7 @@ function harness() {
 }
 
 describe("transientKind", () => {
-  it("P2034 (deadlock / write conflict on MySQL and PostgreSQL)", () => {
+  it("P2034 (deadlock / write conflict)", () => {
     expect(transientKind(deadlock())).toBe("WRITE_CONFLICT_OR_DEADLOCK");
     expect(transientKind(known("P2034"))).toBe("WRITE_CONFLICT_OR_DEADLOCK");
   });
@@ -42,7 +41,6 @@ describe("transientKind", () => {
     ["foreign key P2003", known("P2003")],
     ["transaction timeout P2028", known("P2028")],
     ["another MySQL error under P2039 (1406 data too long)", known("P2039", { kind: "mysql", code: 1406, originalCode: "1406" })],
-    ["a PostgreSQL error under P2039", known("P2039", { kind: "postgres", code: "55P03", originalCode: "55P03" })],
     ["a validation error", new ValidationError("Bad input")],
     ["a conflict (business rule)", new ConflictError("Already submitted")],
     ["a plain Error", new Error("Deadlock found")],
@@ -53,9 +51,6 @@ describe("transientKind", () => {
 });
 
 describe("policies", () => {
-  it("PostgreSQL: one attempt, no retries (behaviour unchanged)", () => {
-    expect(POSTGRES).toEqual({ maxAttempts: 1, retryOn: [], baseDelayMs: 0, maxDelayMs: 0 });
-  });
   it("MySQL: at most 3 attempts, deadlocks only (lock wait timeouts are not retried)", () => {
     expect(MYSQL.maxAttempts).toBe(3);
     expect(MYSQL.retryOn).toEqual(["WRITE_CONFLICT_OR_DEADLOCK"]);
@@ -129,19 +124,5 @@ describe("retryTransient (MySQL policy)", () => {
     });
     expect(await retryTransient(work, MYSQL, "x", h.deps).catch((e) => e)).toBe(permanent);
     expect(work).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe("retryTransient (PostgreSQL policy): unchanged behaviour", () => {
-  it("a deadlock is thrown at once, as before", async () => {
-    const h = harness();
-    const thrown = deadlock();
-    const work = vi.fn(async () => {
-      throw thrown;
-    });
-    expect(await retryTransient(work, POSTGRES, "x", h.deps).catch((e) => e)).toBe(thrown);
-    expect(work).toHaveBeenCalledOnce();
-    expect(h.sleeps).toEqual([]);
-    expect(h.logs).toEqual([]);
   });
 });

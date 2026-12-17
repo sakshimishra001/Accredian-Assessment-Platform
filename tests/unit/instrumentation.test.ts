@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
  * Server-start checks (src/instrumentation.ts). instrumentation-db.ts is always mocked;
- * instrumentation-node.ts is mocked for the valid paths and real for the invalid DB_PROVIDER path.
+ * instrumentation-node.ts is mocked for the valid path and real for the invalid DATABASE_URL path.
  */
 
 const nodeLoaded = vi.fn();
@@ -52,8 +52,7 @@ function mockEnvironmentCheckPasses() {
 }
 
 describe("server start (instrumentation register)", () => {
-  it("valid MySQL configuration: runs the environment check, then the MySQL session check, and keeps running", async () => {
-    vi.stubEnv("DB_PROVIDER", "mysql");
+  it("valid configuration: runs the environment check, then the MySQL session check, and keeps running", async () => {
     mockEnvironmentCheckPasses();
     await expect(register()).resolves.toBeUndefined();
     expect(nodeLoaded).toHaveBeenCalledTimes(1);
@@ -62,26 +61,15 @@ describe("server start (instrumentation register)", () => {
     expect(errors).toEqual([]);
   });
 
-  it("valid PostgreSQL configuration: runs the environment check only (no MySQL session check)", async () => {
-    vi.stubEnv("DB_PROVIDER", "postgresql");
-    mockEnvironmentCheckPasses();
-    await expect(register()).resolves.toBeUndefined();
-    expect(nodeLoaded).toHaveBeenCalledTimes(1);
-    expect(sessionCheck).not.toHaveBeenCalled();
-    expect(process.exit).not.toHaveBeenCalled();
-    expect(errors).toEqual([]);
-  });
-
-  it("DB_PROVIDER=oracle (real modules): the error thrown while loading exits with code 1, printed once, no stack", async () => {
-    vi.stubEnv("DB_PROVIDER", "oracle");
+  it("a PostgreSQL DATABASE_URL (real modules): exits with code 1 and a one-line reason, no stack, no session check", async () => {
+    vi.stubEnv("DATABASE_URL", "postgresql://u:p@localhost:5432/assessment_dev");
     await expect(register()).rejects.toBeInstanceOf(ExitCalled);
-    expect(process.exit).toHaveBeenCalledTimes(1);
-    expect(process.exit).toHaveBeenCalledWith(1);
+    expect(process.exit).toHaveBeenNthCalledWith(1, 1);
     const output = errors.join("\n");
-    expect(output).toContain('DB_PROVIDER: must be one of postgresql, mysql (got "oracle")');
+    expect(output).toContain("DATABASE_URL must be a mysql:// connection string");
     expect(output).toContain("The server will not start until this is fixed.");
-    expect(output.match(/must be one of/g)).toHaveLength(1); // printed once
     expect(output).not.toMatch(/\n\s+at /); // no stack frames
+    expect(output).not.toContain("u:p@"); // never the credentials
     expect(sessionCheck).not.toHaveBeenCalled(); // nothing else runs
   });
 

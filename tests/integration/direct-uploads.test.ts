@@ -3,7 +3,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { startFakeGcs } from "../support/fake-gcs-server";
 
 /*
- * Direct browser-to-GCS uploads (Task 3.2e), end to end against assessment_test (PostgreSQL) and a
+ * Direct browser-to-GCS uploads (Task 3.2e), end to end against assessment_test (MySQL) and a
  * fake GCS server on 127.0.0.1 driven by the REAL @google-cloud/storage client: ticket → signed
  * PUT (real HTTP, signature verified header by header) → completion → StoredFile. The signer is an
  * in-memory test key (the GCP auth module is replaced); no Google account, no network.

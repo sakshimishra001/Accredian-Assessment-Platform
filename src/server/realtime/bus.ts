@@ -8,7 +8,7 @@
  * Single-server limitation: subscribers only receive events published by the same server process.
  * With several instances (or serverless functions) an event published on one isn't seen by
  * subscribers on another — the dashboard's polling fallback covers that. A shared channel (e.g.
- * Postgres LISTEN/NOTIFY or Redis) would be needed to fan out across instances.
+ * Redis) would be needed to fan out across instances.
  */
 
 import type { MonitoringEvent } from "@/lib/proctoring/monitoring-events";

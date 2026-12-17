@@ -8,7 +8,7 @@ import { BatchesView } from "./batches-view";
 
 export const metadata: Metadata = { title: "Batches & Learners" };
 
-/** Batches from PostgreSQL (admin only); the interactive table lives in BatchesView. */
+/** Batches from the database (admin only); the interactive table lives in BatchesView. */
 export default async function BatchesPage() {
   const actor = await requireRole(Role.ADMIN);
   const [courses, batches] = await Promise.all([listCourses(actor), listBatches(actor)]);

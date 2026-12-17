@@ -9,7 +9,7 @@ import { BatchDetailView } from "./batch-detail-view";
 
 export const metadata: Metadata = { title: "Batch" };
 
-/** One batch with its course and learners, from PostgreSQL (admin only). */
+/** One batch with its course and learners, from the database (admin only). */
 export default async function BatchDetailPage({ params }: PageProps<"/admin/batches/[id]">) {
   const actor = await requireRole(Role.ADMIN);
   const { id } = await params;

@@ -1,9 +1,0 @@
-{
-  // `next build` with DB_PROVIDER=mysql type-checks with this file (next.config.ts). It is
-  // tsconfig.mysql.json without tests/integration: that suite runs only against PostgreSQL and does not
-  // compile against the MySQL client yet (Task 2.8). `npm run typecheck:mysql` still checks it.
-  // scripts/loadtest: load-test tooling (npm run loadtest:*), never part of the web, worker or
-  // migration targets; it imports the excluded loadtest/ folder.
-  "extends": "./tsconfig.mysql.json",
-  "exclude": ["node_modules", "legacy", "loadtest", "scripts/loadtest", "docs/implementation/phase-3a/spikes", "tests/integration"]
-}

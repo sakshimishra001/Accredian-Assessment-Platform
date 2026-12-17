@@ -81,7 +81,7 @@ vi.mock("@/server/db", () => {
         return { count: 1 };
       },
     },
-    // Outbox claim: PostgreSQL runs one UPDATE … RETURNING; MySQL (DB_PROVIDER=mysql, test:unit:mysql)
+    // Outbox claim: MySQL
     // locks with SELECT … FOR UPDATE SKIP LOCKED and updates inside a transaction.
     $queryRaw: async () => [{ id: "log-1" }],
     $executeRaw: async () => 1,
@@ -92,7 +92,7 @@ vi.mock("@/server/db", () => {
 vi.mock("@/server/email/index", () => ({
   emailProvider: () => ({ name: "fake-provider", send: async () => ({ status: "SENT", messageId: fake.messageId }) }),
 }));
-vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 
 const { enqueueEmails, deliverPendingEmails } = await import("@/server/email/outbox");
 

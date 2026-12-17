@@ -2,7 +2,7 @@
  * Durable job runner (Task 3.3F, phase 1). MOCKED: the runner runs against FakeJobStore
  * (tests/support/fake-job-store.ts), an in-memory store with its own "database clock" that mirrors the
  * SQL stores' ownership, expiry and claiming rules. No database is involved; the SQL itself is checked
- * in job-store.test.ts and is not yet validated on a real PostgreSQL or MySQL server.
+ * in job-store.test.ts and is validated on a real MySQL server in tests/integration-mysql/.
  */
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";

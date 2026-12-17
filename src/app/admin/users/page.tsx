@@ -6,7 +6,7 @@ import { UsersView, type StaffRow } from "./users-view";
 
 export const metadata: Metadata = { title: "Users & Roles" };
 
-/** Staff accounts from PostgreSQL (admin only). Learners are managed in Batches & Learners. */
+/** Staff accounts from the database (admin only). Learners are managed in Batches & Learners. */
 export default async function UsersPage() {
   const actor = await requireRole(Role.ADMIN);
   const staff = await listStaff(actor);

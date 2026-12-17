@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 #
-# Accredian Assessment Platform — production images (MySQL 8.4 by default).
+# Accredian Assessment Platform — production images (MySQL 8.4).
 # Guide: docs/deployment/DOCKER.md.
 #
 # One build, three targets:
@@ -15,7 +15,6 @@
 #
 # No secret is needed or accepted at build time: `next build` creates no database client
 # (src/server/db.ts) and the runtime configuration is validated when a container starts.
-# The only build argument is DB_PROVIDER (which database the build is for; not a secret).
 
 # Node 24 LTS on Debian bookworm (glibc), pinned by digest for reproducible builds.
 ARG NODE_IMAGE=node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
@@ -42,17 +41,15 @@ COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts --no-audit --no-fund
 
 # ---------------------------------------------------------------------------------------------
-# build: generate the Prisma client for the target database, build Next.js, compile the scripts.
+# build: generate the Prisma client (MySQL), build Next.js, compile the scripts.
 # ---------------------------------------------------------------------------------------------
 FROM deps AS build
-ARG DB_PROVIDER=mysql
-ENV DB_PROVIDER=${DB_PROVIDER} \
-    BUILD_STANDALONE=true \
+ENV BUILD_STANDALONE=true \
     NODE_ENV=production
 COPY . .
 RUN npm rebuild --no-audit --no-fund \
  && node scripts/copy-mediapipe-assets.mjs \
- && if [ "$DB_PROVIDER" = "mysql" ]; then npx prisma generate --config prisma/mysql/prisma.config.ts; else npx prisma generate; fi \
+ && npx prisma generate \
  && npx next build \
  && node scripts/build-scripts.mjs \
  && cp -r public .next/standalone/public \
@@ -67,24 +64,21 @@ RUN npm rebuild --no-audit --no-fund \
 # (@types/node may stay: the mariadb driver declares it as a regular dependency.)
 # ---------------------------------------------------------------------------------------------
 FROM deps AS prod-deps
-ARG DB_PROVIDER=mysql
 COPY --from=build /app/dist/scripts/runtime-dependencies.json /tmp/runtime-dependencies.json
 COPY scripts/prune-runtime-deps.mjs /tmp/prune-runtime-deps.mjs
 RUN node /tmp/prune-runtime-deps.mjs /tmp/runtime-dependencies.json /app \
  && for p in prisma typescript tsx esbuild vitest eslint dotenv @prisma/dev @prisma/studio-core postgres mysql2; do \
       if [ -e "node_modules/$p" ]; then echo "worker image must not contain $p" >&2; exit 1; fi; done \
- && if [ "$DB_PROVIDER" = "mysql" ]; then for p in pg @prisma/adapter-pg; do \
-      if [ -e "node_modules/$p" ]; then echo "MySQL worker image must not contain $p" >&2; exit 1; fi; done; fi
+ && for p in pg @prisma/adapter-pg; do \
+      if [ -e "node_modules/$p" ]; then echo "worker image must not contain the PostgreSQL driver $p" >&2; exit 1; fi; done
 
 # ---------------------------------------------------------------------------------------------
 # web: Next.js standalone server.
 # ---------------------------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS web
 WORKDIR /app
-ARG DB_PROVIDER=mysql
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
-    DB_PROVIDER=${DB_PROVIDER} \
     HOSTNAME=0.0.0.0 \
     PORT=3000
 COPY --from=build --chown=node:node /app/.next/standalone ./
@@ -102,9 +96,7 @@ CMD ["node", "server.js"]
 # ---------------------------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS worker
 WORKDIR /app
-ARG DB_PROVIDER=mysql
-ENV NODE_ENV=production \
-    DB_PROVIDER=${DB_PROVIDER}
+ENV NODE_ENV=production
 COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/package.json ./package.json
 COPY --from=build --chown=node:node /app/dist/scripts ./dist/scripts
@@ -134,7 +126,7 @@ RUN node -e "const fs=require('fs');const d=JSON.parse(fs.readFileSync('package.
 # migrate: apply the MySQL schema migrations (a separate, explicit deployment step; one-off job).
 #   docker run --rm -e MYSQL_DIRECT_URL=... <image>            apply pending migrations
 #   docker run --rm -e MYSQL_DIRECT_URL=... <image> status     report only
-# Reads MYSQL_DIRECT_URL only (prisma/mysql/prisma.config.ts). Never started by web or worker.
+# Reads MYSQL_DIRECT_URL only (prisma.config.ts). Never started by web or worker.
 # ---------------------------------------------------------------------------------------------
 # npm-base: the same pinned Node image plus OpenSSL, which the Prisma schema engine needs.
 FROM npm-base AS migrate
@@ -144,7 +136,9 @@ ENV NODE_ENV=production \
     PRISMA_HIDE_UPDATE_MESSAGE=1
 COPY --from=migrate-deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=migrate-deps --chown=node:node /app/package.json ./package.json
-COPY --chown=node:node prisma/mysql ./prisma/mysql
+COPY --chown=node:node prisma.config.ts ./prisma.config.ts
+COPY --chown=node:node prisma/schema.prisma ./prisma/schema.prisma
+COPY --chown=node:node prisma/migrations ./prisma/migrations
 COPY --chown=node:node scripts/db-migrate.mjs ./scripts/db-migrate.mjs
 USER node
 ENTRYPOINT ["node", "scripts/db-migrate.mjs"]

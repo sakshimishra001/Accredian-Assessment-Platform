@@ -10,7 +10,7 @@ import { getMyAttemptClock, getMyExamOverview, recordProctoringEvent, saveRespon
 import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { getLearnerLandingPath, listMyAssessments } from "@/server/services/learner-home";
 import { issueLearnerPasswords } from "@/server/services/learner-passwords";
-import { assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, createUser, hoursFromNow, resetDatabase, TEST_PASSWORD } from "./helpers";
+import { assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, createUser, hoursFromNow, resetDatabase, TEST_PASSWORD, storedOptionIds } from "./helpers";
 import { learnerOptionToken } from "@/server/security/option-tokens";
 
 /*
@@ -243,7 +243,7 @@ describe("regression: legacy exam-password session taking another assigned asses
     expect(await saveResponses(session, view.attempt.id, { responses: [{ assessmentQuestionId: q.assessmentQuestionId, selectedOptionIds: [q.options[0].id], clientSeq: 1 }] }, at(w.T, 1))).toMatchObject({ saved: 1 });
     expect(await getMyAttemptClock(session, view.attempt.id, at(w.T, 1))).toMatchObject({ status: "IN_PROGRESS" });
     const saved = await db.attemptResponse.findFirstOrThrow({ where: { attemptId: view.attempt.id } });
-    expect({ ...saved, selectedOptionIds: saved.selectedOptionIds.map((id) => learnerOptionToken(view.attempt.id, saved.assessmentQuestionId, id)) }).toMatchObject({ assessmentId: w.y.id, selectedOptionIds: [q.options[0].id] });
+    expect({ ...saved, selectedOptionIds: storedOptionIds(saved.selectedOptionIds).map((id) => learnerOptionToken(view.attempt.id, saved.assessmentQuestionId, id)) }).toMatchObject({ assessmentId: w.y.id, selectedOptionIds: [q.options[0].id] });
 
     // Refresh: the same attempt, with the saved answer.
     const again = await startOrResumeAttempt(forAssessment(session, w.y.id), at(w.T, 2));

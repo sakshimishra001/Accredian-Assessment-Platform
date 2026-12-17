@@ -45,8 +45,8 @@ describe("dev learner password utility", () => {
   });
 
   it("never runs in production", () => {
-    expect(devExamPasswordProblem({ NODE_ENV: "production", DATABASE_URL: "postgresql://u:p@localhost:5432/assessment_dev" })).toMatch(/NODE_ENV is "production"/);
-    expect(devExamPasswordProblem({ NODE_ENV: "development", DATABASE_URL: "postgresql://u:p@localhost:5432/assessment_dev" })).toBeNull();
+    expect(devExamPasswordProblem({ NODE_ENV: "production", DATABASE_URL: "mysql://u:p@localhost:3306/assessment_dev" })).toMatch(/NODE_ENV is "production"/);
+    expect(devExamPasswordProblem({ NODE_ENV: "development", DATABASE_URL: "mysql://u:p@localhost:3306/assessment_dev" })).toBeNull();
     // MySQL 8.4 connection strings get the same treatment.
     expect(devExamPasswordProblem({ NODE_ENV: "production", DATABASE_URL: "mysql://u:p@localhost:3306/assessment_dev" })).toMatch(/NODE_ENV is "production"/);
     expect(devExamPasswordProblem({ NODE_ENV: "development", DATABASE_URL: "mysql://u:p@localhost:3306/assessment_dev" })).toBeNull();

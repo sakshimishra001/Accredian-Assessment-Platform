@@ -90,7 +90,7 @@ function parsePayload(raw: unknown): ImportPayload {
 type ImportItem = ImportPayload["sections"][number]["items"][number];
 type ImportQuestion = Extract<ImportItem, { kind: "question" }>["question"];
 
-/** Rows per createMany statement (well under PostgreSQL's bind-parameter limit for every table here). */
+/** Rows per createMany statement (well under MySQL's 65,535 bind-parameter limit for every table here). */
 const INSERT_CHUNK = 500;
 
 async function createInChunks<T>(rows: T[], insert: (chunk: T[]) => Promise<unknown>) {

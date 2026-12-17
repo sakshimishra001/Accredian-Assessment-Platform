@@ -20,7 +20,6 @@ import { SqlInvariantError, type SqlDialect } from "./types";
 const due = (now: Date) => Prisma.sql`((\`status\` = 'PENDING' AND (\`nextAttemptAt\` IS NULL OR \`nextAttemptAt\` <= ${now})) OR (\`status\` = 'SENDING' AND \`lockedUntil\` < ${now}))`;
 
 export const mysqlDialect: SqlDialect = {
-  provider: "mysql",
 
   async claimDueEmails(client, { now, leaseUntil, limit }) {
     return client.$transaction(async (tx) => {
@@ -53,8 +52,7 @@ export const mysqlDialect: SqlDialect = {
 
   async terminateRunningAttempts(tx, { assessmentId, now, actorId, reason }) {
     // Lock the running attempts (in id order, so concurrent bulk operations lock in the same order).
-    // Only these rows are updated: an attempt started after this read isn't terminated — as on
-    // PostgreSQL, where the single UPDATE doesn't see attempts committed after it began.
+    // Only these rows are updated: an attempt started after this read isn't terminated.
     const running = await tx.$queryRaw<{ id: string; candidateId: string; learnerId: string }[]>`
       SELECT \`id\`, \`candidateId\`, \`learnerId\` FROM \`assessment_attempts\`
        WHERE \`assessmentId\` = ${assessmentId} AND \`status\` = 'IN_PROGRESS'

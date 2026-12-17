@@ -5,7 +5,7 @@ import { DriverAdapterError } from "@prisma/driver-adapter-utils";
 import { uniqueViolation } from "@/server/services/unique-constraint";
 
 vi.mock("@/server/db", () => ({ db: {} }));
-vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 const { batchUniqueConflict } = await import("@/server/services/batches");
 
 /** A P2002 shaped exactly as the Prisma 7 client builds it from a driver adapter error. */
@@ -14,19 +14,20 @@ function p2002(cause: Record<string, unknown>) {
   return new Prisma.PrismaClientKnownRequestError("Unique constraint failed", { code: "P2002", clientVersion: "7.10.0", meta: { driverAdapterError } });
 }
 
-// What @prisma/adapter-pg reports (constraint named by the server) and @prisma/adapter-mariadb reports.
+// Metadata shapes uniqueViolation accepts: a named constraint ({ index }), a column list ({ fields }, as other
+// driver adapters report it) and what @prisma/adapter-mariadb (MySQL) reports.
 const pg = (index: string) => p2002({ constraint: { index }, originalCode: "23505", originalMessage: `duplicate key value violates unique constraint "${index}"` });
 const pgFields = (fields: string[]) => p2002({ constraint: { fields }, originalCode: "23505", originalMessage: "duplicate key value violates unique constraint" });
 const mysql = (index: string, value: string) =>
   p2002({ constraint: { index }, table: "batches", originalCode: "1062", originalMessage: `Duplicate entry '${value}' for key 'batches.${index}'` });
 
 describe("uniqueViolation", () => {
-  it("reads the index name (PostgreSQL and MySQL)", () => {
+  it("reads the index name", () => {
     expect(uniqueViolation(pg("batches_code_key"))).toEqual({ index: "batches_code_key", fields: [] });
     expect(uniqueViolation(mysql("batches_courseId_name_key", "c1-Decode 2026"))).toEqual({ index: "batches_courseId_name_key", fields: [] });
   });
 
-  it("reads the column list when PostgreSQL gives no constraint name (quotes removed)", () => {
+  it("reads the column list when no constraint name is given (quotes removed)", () => {
     expect(uniqueViolation(pgFields(['"courseId"', "name"]))).toEqual({ index: null, fields: ["courseId", "name"] });
   });
 
@@ -44,7 +45,7 @@ describe("uniqueViolation", () => {
 });
 
 describe("batchUniqueConflict", () => {
-  it("regression (PostgreSQL): code and name conflicts give the same answers as before", () => {
+  it("regression: code and name conflicts give the same answers as before (any metadata shape)", () => {
     expect(batchUniqueConflict(pg("batches_code_key"))).toBe("code");
     expect(batchUniqueConflict(pg("batches_courseId_name_key"))).toBe("name");
     expect(batchUniqueConflict(pgFields(["code"]))).toBe("code");

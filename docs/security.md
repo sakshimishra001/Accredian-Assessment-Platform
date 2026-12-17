@@ -48,7 +48,7 @@ doesn't contain "dev", "local" or "test" (`scripts/db-guard.ts`; one-off overrid
 | Staff | 30 minutes (`STAFF_SESSION_IDLE_MINUTES`) | 12 hours (`STAFF_SESSION_MAX_HOURS`) |
 | Learner (exam) | 2 hours (`LEARNER_SESSION_IDLE_MINUTES`) | 12 hours (`LEARNER_SESSION_MAX_HOURS`) |
 
-Every request re-validates the session in PostgreSQL: account active, within both limits and, for
+Every request re-validates the session in the database: account active, within both limits and, for
 learners, the exam password still active **and usable now** — inside its validity window, inside the
 results-only period, or while the learner still has an attempt running. Disabling an account, revoking
 a credential or resetting a password ends sessions immediately. In production the cookie is

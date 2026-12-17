@@ -11,7 +11,7 @@ import { getMyAttemptClock, saveResponses, startOrResumeAttempt, submitAttempt, 
 import { assignBatchToAssessment } from "@/server/services/candidates";
 import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { learnerOptionToken } from "@/server/security/option-tokens";
-import { assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, hoursFromNow, mcqSingle, resetDatabase, shortAnswer } from "./helpers";
+import { assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, hoursFromNow, mcqSingle, resetDatabase, shortAnswer, storedOptionIds } from "./helpers";
 
 /*
  * Concurrency of start/resume, submit, saves and the staff actions that change a running attempt.
@@ -138,7 +138,7 @@ describe("submit", () => {
     expect(await audits(AuditAction.ATTEMPT_SUBMITTED, l.attemptId)).toBe(1);
     // Stored as the option id; compared as the token the winning submit sent.
     const stored = await db.attemptResponse.findMany({ where: { attemptId: l.attemptId }, select: { selectedOptionIds: true } });
-    expect(stored.map((r) => r.selectedOptionIds.map((id) => learnerOptionToken(l.attemptId, l.q.M1.assessmentQuestionId, id)))).toEqual([[options[winners[0].i].id]]);
+    expect(stored.map((r) => storedOptionIds(r.selectedOptionIds).map((id) => learnerOptionToken(l.attemptId, l.q.M1.assessmentQuestionId, id)))).toEqual([[options[winners[0].i].id]]);
   });
 
   it("mixed saves and a submit: each save either lands before the submit (kept) or is refused — nothing is written after it", async () => {

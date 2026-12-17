@@ -1,10 +1,8 @@
 /**
- * MySQL schema foundation (Task 2.1): keeps prisma/mysql/schema.prisma in step with the active
- * PostgreSQL schema (prisma/schema.prisma), and its migrations on the approved collation.
- *
- * The two schemas must have the same models, fields, relations (incl. referential actions), enums,
- * unique constraints and indexes. Only the documented MySQL type mappings below may differ; anything
- * else (a missing field, a changed default, a dropped index) fails with the exact model and field.
+ * MySQL schema (prisma/schema.prisma, the application's only schema) and its migrations: every field
+ * uses the documented MySQL type mapping (column sizes, DATETIME(3), JSON arrays without defaults),
+ * every index fits InnoDB's key limit, and the migrations use the approved collation and match the
+ * schema. (Until Stage 2 this also compared the schema with the former PostgreSQL schema, now removed.)
  * See docs/implementation/mysql/SCHEMA_MAPPING.md.
  */
 import { execFileSync } from "node:child_process";
@@ -13,10 +11,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const root = path.resolve(__dirname, "../..");
-const PG_SCHEMA = path.join(root, "prisma/schema.prisma");
-const MYSQL_DIR = path.join(root, "prisma/mysql");
-const MYSQL_SCHEMA = path.join(MYSQL_DIR, "schema.prisma");
-const MYSQL_MIGRATIONS = path.join(MYSQL_DIR, "migrations");
+const MYSQL_SCHEMA = path.join(root, "prisma/schema.prisma");
+const MYSQL_MIGRATIONS = path.join(root, "prisma/migrations");
 
 const COLLATION = "utf8mb4_0900_as_ci";
 
@@ -24,7 +20,7 @@ const COLLATION = "utf8mb4_0900_as_ci";
  * The only columns whose collation differs from the table's approved one. Prisma's schema language
  * can't state a column collation, so each is set in exactly one MySQL migration (Prisma's generated
  * column line with a COLLATE clause added) and listed here; any other COLLATE clause fails.
- * - jobs.dedupeKey: matched case-sensitively, as on PostgreSQL (Task 3.3B). utf8mb4_0900_bin
+ * - jobs.dedupeKey: matched case-sensitively (Task 3.3B). utf8mb4_0900_bin
  *   compares exact code points with NO PAD. communication_logs.dedupeKey is deliberately not listed.
  */
 const COLUMN_COLLATIONS: Record<string, { collation: string; generated: string }> = {
@@ -89,7 +85,7 @@ const STRING_TYPES: Record<string, string> = {
   "Job.lastError": "Text", // shortened by the application before writing
 };
 
-/** PostgreSQL String[] columns stored as MySQL JSON arrays, with no database default. */
+/** String lists stored as MySQL JSON arrays (formerly PostgreSQL String[]), with no database default. */
 const ARRAY_TO_JSON = ["PaperQuestion.allowedFileTypes", "AttemptResponse.selectedOptionIds"];
 
 const EMAIL_FIELDS = [
@@ -182,78 +178,43 @@ function parseSchema(file: string): Schema {
 }
 
 const nativeType = (field: Field) => field.attrs.find((a) => a.startsWith("@db."))?.slice(4) ?? null;
-const withoutNative = (field: Field) => field.attrs.filter((a) => !a.startsWith("@db."));
 
-const pg = parseSchema(PG_SCHEMA);
 const my = parseSchema(MYSQL_SCHEMA);
 const allFields = (s: Schema) =>
   [...s.models].flatMap(([model, m]) => [...m.fields.values()].map((f) => ({ key: `${model}.${f.name}`, model, f })));
 
-/** The MySQL native type the mapping requires for a PostgreSQL field (null = none). */
-function expectedNative(key: string, pgField: Field, models: Set<string>, enums: Set<string>): string | null {
-  if (pgField.type === "String" && pgField.modifier !== "[]") return STRING_TYPES[key] ?? DEFAULT_STRING;
-  if (pgField.type === "DateTime") return "DateTime(3)";
-  if (pgField.type === "Decimal") return nativeType(pgField); // Decimal(7, 2) carries over unchanged
-  if (["Int", "Boolean", "Json"].includes(pgField.type) || models.has(pgField.type) || enums.has(pgField.type)) return null;
-  if (pgField.type === "String" && pgField.modifier === "[]") return null; // becomes Json
-  throw new Error(`${key}: no documented MySQL mapping for type ${pgField.type}${pgField.modifier}`);
+/** The MySQL native type the mapping requires for a field (null = none). */
+function expectedNative(key: string, field: Field, models: Set<string>, enums: Set<string>): string | null {
+  if (field.type === "String" && field.modifier !== "[]") return STRING_TYPES[key] ?? DEFAULT_STRING;
+  if (field.type === "DateTime") return "DateTime(3)";
+  if (field.type === "Decimal") return "Decimal(7,2)"; // the parser drops whitespace
+  if (["Int", "Boolean", "Json"].includes(field.type) || models.has(field.type) || enums.has(field.type)) return null;
+  throw new Error(`${key}: no documented MySQL mapping for type ${field.type}${field.modifier}`);
 }
 
 // ---------------------------------------------------------------------------------------------
 
-describe("MySQL schema parity with the PostgreSQL schema", () => {
-  const modelNames = new Set(pg.models.keys());
-  const enumNames = new Set(pg.enums.keys());
+describe("MySQL schema: documented type mapping", () => {
+  const modelNames = new Set(my.models.keys());
+  const enumNames = new Set(my.enums.keys());
 
-  it("targets the right providers", () => {
-    expect(pg.provider).toBe("postgresql");
+  it("targets MySQL", () => {
     expect(my.provider).toBe("mysql");
   });
 
-  it("has exactly the same models", () => {
-    expect([...my.models.keys()].sort()).toEqual([...pg.models.keys()].sort());
-  });
-
-  it("has exactly the same enums and enum values", () => {
-    expect([...my.enums.keys()].sort()).toEqual([...pg.enums.keys()].sort());
-    for (const [name, values] of pg.enums) expect(my.enums.get(name), `enum ${name}`).toEqual(values);
-  });
-
-  it("has exactly the same fields in every model (none missing, none added)", () => {
-    for (const [name, model] of pg.models) {
-      const mine = my.models.get(name)!;
-      expect([...mine.fields.keys()].sort(), `fields of ${name}`).toEqual([...model.fields.keys()].sort());
+  it("gives every field the documented native type (no scalar lists: MySQL has none)", () => {
+    for (const { key, f } of allFields(my)) {
+      expect(f.modifier === "[]" && !modelNames.has(f.type), `${key} is a scalar list`).toBe(false);
+      expect(nativeType(f), `${key} native type`).toBe(expectedNative(key, f, modelNames, enumNames));
     }
   });
 
-  it("keeps every field's type, optionality and attributes apart from the documented mappings", () => {
-    for (const { key, model, f: p } of allFields(pg)) {
-      const m = my.models.get(model)?.fields.get(p.name);
-      expect(m, `${key} missing from the MySQL schema`).toBeDefined();
-      if (!m) continue;
-
-      if (ARRAY_TO_JSON.includes(key)) {
-        expect(`${p.type}${p.modifier}`, `${key} (PostgreSQL)`).toBe("String[]");
-        expect(`${m.type}${m.modifier}`, `${key} (MySQL)`).toBe("Json");
-        expect(withoutNative(m), `${key}: only @default([]) may be dropped`).toEqual(
-          withoutNative(p).filter((a) => a !== "@default([])"),
-        );
-        continue;
-      }
-      expect(`${m.type}${m.modifier}`, `${key} type/optionality`).toBe(`${p.type}${p.modifier}`);
-      // @id, @unique, @default, @updatedAt and @relation (fields, references, onDelete, onUpdate, name).
-      expect(withoutNative(m), `${key} attributes`).toEqual(withoutNative(p));
-      expect(nativeType(m), `${key} native type`).toBe(expectedNative(key, p, modelNames, enumNames));
-    }
-  });
-
-  it("converts exactly the approved String[] columns to JSON, without database defaults", () => {
-    const arrays = allFields(pg).filter(({ f }) => f.modifier === "[]" && f.type === "String").map(({ key }) => key);
-    expect(arrays.sort()).toEqual([...ARRAY_TO_JSON].sort());
+  it("stores exactly the approved string lists as JSON, without database defaults", () => {
     for (const key of ARRAY_TO_JSON) {
       const [model, field] = key.split(".");
-      const attrs = my.models.get(model)!.fields.get(field)!.attrs;
-      expect(attrs.some((a) => a.startsWith("@default")), `${key} must have no default`).toBe(false);
+      const f = my.models.get(model)!.fields.get(field)!;
+      expect(`${f.type}${f.modifier}`, key).toBe("Json");
+      expect(f.attrs.some((a) => a.startsWith("@default")), `${key} must have no default`).toBe(false);
     }
     // No JSON column anywhere carries a database default.
     for (const { key, f } of allFields(my)) {
@@ -261,20 +222,14 @@ describe("MySQL schema parity with the PostgreSQL schema", () => {
     }
   });
 
-  it("has the same unique constraints, indexes and table names (@@unique, @@index, @@map)", () => {
-    for (const [name, model] of pg.models) {
-      expect([...my.models.get(name)!.blockAttrs].sort(), `block attributes of ${name}`).toEqual([...model.blockAttrs].sort());
-    }
-  });
-
   it("keeps the mapping table free of stale entries", () => {
     for (const key of [...Object.keys(STRING_TYPES), ...ARRAY_TO_JSON]) {
       const [model, field] = key.split(".");
-      expect(pg.models.get(model)?.fields.get(field), `${key} is documented but not in the schema`).toBeDefined();
+      expect(my.models.get(model)?.fields.get(field), `${key} is documented but not in the schema`).toBeDefined();
     }
     for (const key of Object.keys(STRING_TYPES)) {
       const [model, field] = key.split(".");
-      expect(pg.models.get(model)!.fields.get(field)!.type, key).toBe("String");
+      expect(my.models.get(model)!.fields.get(field)!.type, key).toBe("String");
     }
   });
 
@@ -415,7 +370,7 @@ describe("MySQL migrations", () => {
           "migrate",
           "diff",
           "--config",
-          path.join(MYSQL_DIR, "prisma.config.ts"),
+          path.join(root, "prisma.config.ts"),
           "--from-empty",
           "--to-schema",
           MYSQL_SCHEMA,

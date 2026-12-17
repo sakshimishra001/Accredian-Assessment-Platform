@@ -4,10 +4,11 @@ Audience: the DevOps engineer deploying the Accredian Assessment Platform. Every
 
 Status as of 2026-12-10:
 - **Purpose of this document:** ready for engineering review. It is **not** evidence that the platform is ready for production: staging deployment, load testing, the real-database outbox tests and the other items marked pending or unverified in sections 10 and 11 are still outstanding.
-- **Database target:** MySQL 8.4 is the intended production database. PostgreSQL support remains in the code and its unit-test configuration, but no PostgreSQL image is part of this handover.
+- **Database target:** MySQL 8.4 is the only supported database. PostgreSQL support (schema, migrations, driver, `DB_PROVIDER` build switch) was removed on 2026-12-17 (Stage 2).
+- **Stage 2 note (2026-12-17):** the images and evidence in sections 1 and 10 were built and recorded before Stage 2, when the images still set `DB_PROVIDER=mysql`. The build commands and runtime settings below describe the current code; **rebuild all three images** before relying on them, and treat the image digests here as historical.
 - **Code:** branch `arch/mysql-compatibility` at commit `eedafa7`, plus uncommitted changes. The images below were built from that working tree at different moments, not from a commit:
   - **worker:** built last, but **before** the outbox graceful-shutdown change (`scripts/outbox-worker.ts`, `src/server/email/outbox.ts`, the new `src/server/email/outbox-loop.ts`). The worker image doesn't contain that change; it needs a rebuild (sections 9 and 10). A **verification-only** derived image with the change exists (section 1); it is not a release image.
-  - **migrate:** built before later changes that don't touch its inputs (`scripts/db-migrate.mjs`, `scripts/prune-runtime-deps.mjs`, `prisma/mysql`, `package.json`).
+  - **migrate:** built before later changes that don't touch its inputs (`scripts/db-migrate.mjs`, `scripts/prune-runtime-deps.mjs`, `prisma/mysql` — since Stage 1 `prisma.config.ts`, `prisma/schema.prisma` and `prisma/migrations` — `package.json`).
   - **web:** built before later **script-only** changes (`scripts/*.ts`, `scripts/build-scripts.mjs`, `scripts/prune-runtime-deps.mjs`, `scripts/db-migrate.mjs`), plus the new `src/server/email/outbox-poll.ts`, which only `scripts/outbox-worker.ts` imports. The web image doesn't contain those files.
   - **Web build stages:** the Dockerfile stages it uses (npm-base, deps, build, web) are unchanged since, apart from comments. A web rebuild from the current tree is described below.
 - **Prerequisite:** commit the work and rebuild from the commit before a real release. The application team owns that step.
@@ -40,23 +41,22 @@ One `Dockerfile`, three targets. All are `linux/amd64` and run as the unprivileg
   - **Other images:** `:local`, `:poll-fix` (`d0c72095…`), `:pre-poll-fix`, `:candidate`, web and migrate were not changed.
 - **The worker image is large** (1.07 GB).
   - `/app/node_modules` holds **114 packages**: 101 top-level plus 13 nested, counted in the current image `d0c72095…` from 10 runtime roots.
-  - It ships the dependencies its three scripts need and nothing from the dev tool chain. The build fails if the Prisma CLI, TypeScript, test tools or the PostgreSQL driver remain.
+  - It ships the dependencies its three scripts need and nothing from the dev tool chain. The build fails if the Prisma CLI, TypeScript, test tools or a PostgreSQL driver is present.
 
 ## 2. Build commands
 
 From the repository root, on a clean checkout of the release commit:
 
 ```sh
-docker build --platform linux/amd64 --target web     --build-arg DB_PROVIDER=mysql -t accredian-assessment-web:<version> .
-docker build --platform linux/amd64 --target worker  --build-arg DB_PROVIDER=mysql -t accredian-assessment-worker:<version> .
-docker build --platform linux/amd64 --target migrate                               -t accredian-assessment-migrate:<version> .
+docker build --platform linux/amd64 --target web     -t accredian-assessment-web:<version> .
+docker build --platform linux/amd64 --target worker  -t accredian-assessment-worker:<version> .
+docker build --platform linux/amd64 --target migrate -t accredian-assessment-migrate:<version> .
 ```
 
 **Build-time inputs.** These are the only ones; none of them is a secret:
 
 | Argument | Default | Notes |
 |---|---|---|
-| `DB_PROVIDER` | `mysql` | Selects the generated database client and driver for web and worker. Keep `mysql`. A `postgresql` build exists only for the PostgreSQL compatibility path and isn't covered by this handover. |
 | `NODE_IMAGE` | `node:24-bookworm-slim@sha256:f3690d9d…` | Pinned by digest. Change it only together with the application team. |
 | `NPM_VERSION` | `11.6.2` | Must match the npm that wrote `package-lock.json`. npm 11.21 rejects the current lockfile. |
 
@@ -71,7 +71,6 @@ Web and worker validate their environment at startup. On any problem they exit w
 ### Preset by the image (don't override)
 
 - **All three images:** `NODE_ENV=production`, so production rules apply.
-- **Web and worker:** `DB_PROVIDER=mysql`. A container started with a different value refuses to start.
 - **Web only:** `PORT=3000`, `HOSTNAME=0.0.0.0`. You may change `PORT`.
 
 ### Required at runtime (web, worker, outbox, create-admin)
@@ -144,7 +143,7 @@ Limitations:
 
 - **Reads only `MYSQL_DIRECT_URL`:** `mysql://USER:PASSWORD@HOST:3306/DATABASE`, for an account allowed to change the schema. **DevOps input** (secret).
 - **Ignores `DATABASE_URL`.**
-- **Refuses** a `DB_PROVIDER` other than `mysql`.
+- **Refuses** a URL that isn't `mysql://`.
 - **Prints** only the database name and host.
 
 Supply secrets through the platform's secret store, never as build arguments or baked files.

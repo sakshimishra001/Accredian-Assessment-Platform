@@ -47,7 +47,6 @@ README.md
 AGENTS.md
 CLAUDE.md
 docker
-docker-compose.yml
 Dockerfile
 .dockerignore
 vitest*.mts

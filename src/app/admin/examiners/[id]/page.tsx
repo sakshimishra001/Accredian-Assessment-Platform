@@ -49,7 +49,7 @@ function EvaluationTable({ rows, empty, when }: { rows: Overview["pending"]; emp
   );
 }
 
-/** One examiner's assignments and evaluation workload, from PostgreSQL. */
+/** One examiner's assignments and evaluation workload, from the database. */
 export default async function ExaminerDetailPage({ params }: PageProps<"/admin/examiners/[id]">) {
   const actor = await requireRole(Role.ADMIN);
   const { id } = await params;

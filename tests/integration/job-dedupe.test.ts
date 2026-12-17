@@ -1,7 +1,7 @@
 /**
- * Job.dedupeKey on a real PostgreSQL database (Task 3.3B): identical keys conflict, keys that differ
- * only in case are distinct, and jobs without a key (NULL) coexist. The DDL behind it is checked
- * offline in tests/unit/job-dedupe-key.test.ts; the MySQL equivalent is
+ * Job.dedupeKey on the MySQL test database (Task 3.3B): identical keys conflict, keys that differ only
+ * in case are distinct (binary collation), and jobs without a key (NULL) coexist. The DDL behind it is
+ * checked offline in tests/unit/job-dedupe-key.test.ts; see also
  * docs/implementation/mysql/JOBS_DEDUPE_CHECK.sql.
  *
  * Self-cleaning: it removes only the rows it created (resetDatabase doesn't list the jobs table).
@@ -23,7 +23,7 @@ afterAll(async () => {
   await db.job.deleteMany({ where: { id: { in: created } } });
 });
 
-describe("Job.dedupeKey (PostgreSQL)", () => {
+describe("Job.dedupeKey (MySQL)", () => {
   it("identical keys conflict", async () => {
     await recordJob(`${prefix}Tick`);
     const err = await recordJob(`${prefix}Tick`).then(

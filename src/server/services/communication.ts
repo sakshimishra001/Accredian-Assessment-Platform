@@ -6,7 +6,6 @@ import { parseIstInput } from "@/lib/datetime";
 import { ConflictError, NotFoundError, ValidationError, type FieldErrors } from "@/lib/errors";
 import { assessmentCommunicationSchema, templateSchema, templateUpdateSchema } from "@/lib/validation/communication";
 import { AuditAction, recordAudit } from "../audit";
-import { insensitive } from "../db-filters";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin } from "../authz";
 import { db } from "../db";
@@ -318,7 +317,7 @@ export async function listCommunicationLog(actor: SessionUser, filters: { assess
   return db.communicationLog.findMany({
     where: {
       ...(filters.assessmentId ? { assessmentId: filters.assessmentId } : {}),
-      ...(q ? { OR: [{ recipientEmail: insensitive({ contains: q }) }, { subject: insensitive({ contains: q }) }] } : {}),
+      ...(q ? { OR: [{ recipientEmail: { contains: q } }, { subject: { contains: q } }] } : {}),
     },
     orderBy: { createdAt: "desc" },
     take: 500,

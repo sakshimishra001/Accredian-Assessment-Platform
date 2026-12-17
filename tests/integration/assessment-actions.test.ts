@@ -10,7 +10,7 @@ import { createReadyPaper, createBatchWithLearners, createCourse, createUser, mc
 
 /*
  * The Assessment Builder's server actions, end to end against assessment_test: session + role
- * check, the assessment services, PostgreSQL, and the paths revalidated for the server pages.
+ * check, the assessment services, the database, and the paths revalidated for the server pages.
  */
 
 // --- Next.js request APIs: a cookie jar holding the signed-in user's session ----------------
@@ -104,7 +104,7 @@ async function readyDraft() {
 
 // ---------------------------------------------------------------------------
 describe("building an assessment", () => {
-  it("creates a DRAFT in PostgreSQL from the basic details and refreshes the pages", async () => {
+  it("creates a DRAFT in the database from the basic details and refreshes the pages", async () => {
     const { course, batch } = await world();
     const { id } = ok(await actions.saveAssessmentAction(null, basics(course.id, batch.id)));
 

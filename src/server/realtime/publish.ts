@@ -1,8 +1,7 @@
 import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { db, type DbTx } from "../db";
-import { databaseProvider } from "../db-provider";
-import { retryTransient, TRANSACTION_RETRY_POLICIES } from "../transaction-retry";
+import { retryTransient, TRANSACTION_RETRY_POLICY } from "../transaction-retry";
 import type { MonitoringEvent, MonitoringEventType } from "./bus";
 import { activePresenceStore } from "./active-presence";
 import { learnerNotificationTransport, monitoringTransport } from "./transport";
@@ -64,8 +63,8 @@ export function transaction<T>(fn: (tx: DbTx) => Promise<T>): Promise<T> {
 }
 
 /**
- * `transaction`, run again when it fails transiently (deadlock / write conflict on MySQL; see
- * transaction-retry.ts for the policy — on PostgreSQL it runs exactly once, as before).
+ * `transaction`, run again when it fails transiently (deadlock / write conflict; see
+ * transaction-retry.ts for the policy).
  *
  * Each attempt is a whole `transaction`: the failed one was rolled back and its monitoring events —
  * held for the commit — are dropped, never published; only the attempt that commits publishes. Use it
@@ -74,5 +73,5 @@ export function transaction<T>(fn: (tx: DbTx) => Promise<T>): Promise<T> {
  * the operation in retry logs.
  */
 export function retryableTransaction<T>(label: string, fn: (tx: DbTx) => Promise<T>): Promise<T> {
-  return retryTransient(() => transaction(fn), TRANSACTION_RETRY_POLICIES[databaseProvider], label);
+  return retryTransient(() => transaction(fn), TRANSACTION_RETRY_POLICY, label);
 }

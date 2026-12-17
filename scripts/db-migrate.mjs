@@ -5,14 +5,14 @@
  *   node scripts/db-migrate.mjs status   — show applied / pending migrations; changes nothing
  *
  * Only these two Prisma commands are allowed: never `migrate dev`, `reset`, `db push` or seeding.
- * The connection is MYSQL_DIRECT_URL only (prisma/mysql/prisma.config.ts); DATABASE_URL is ignored.
+ * The connection is MYSQL_DIRECT_URL only (prisma.config.ts); DATABASE_URL is ignored.
  * Fails with exit code 1 and a one-line reason when the configuration is wrong. Never prints the URL.
  */
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 
 const COMMANDS = { deploy: ["migrate", "deploy"], status: ["migrate", "status"] };
-const CONFIG = "prisma/mysql/prisma.config.ts";
+const CONFIG = "prisma.config.ts";
 
 function fail(message) {
   console.error(`db-migrate: ${message}`);
@@ -24,11 +24,6 @@ if (!Object.hasOwn(COMMANDS, command) || process.argv.length > 3) {
   fail(`unknown arguments "${process.argv.slice(2).join(" ")}": use "deploy" or "status".`);
 }
 
-// The image migrates the MySQL schema only. A DB_PROVIDER for another database is a deployment mistake.
-const provider = process.env.DB_PROVIDER?.trim();
-if (provider && provider !== "mysql") {
-  fail(`DB_PROVIDER="${provider}", but this image migrates the MySQL schema only (expected "mysql" or unset).`);
-}
 
 const raw = process.env.MYSQL_DIRECT_URL?.trim();
 if (!raw) fail("MYSQL_DIRECT_URL is required (mysql://USER:PASSWORD@HOST:3306/DATABASE, an account allowed to change the schema).");

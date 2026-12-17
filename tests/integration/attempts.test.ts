@@ -24,7 +24,7 @@ import { issueExamCredentials, revokeExamCredential } from "@/server/services/ex
 import { setLearnerStatus } from "@/server/services/learners";
 import { getAttemptResult } from "@/server/services/results";
 import { learnerOptionToken } from "@/server/security/option-tokens";
-import { assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase, shortAnswer } from "./helpers";
+import { assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase, shortAnswer, storedOptionIds } from "./helpers";
 
 beforeEach(resetDatabase);
 afterAll(() => db.$disconnect());
@@ -274,7 +274,7 @@ describe("responses", () => {
     const foreignQ = await db.assessmentQuestion.findFirstOrThrow({ where: { assessmentId: other.id } });
     const attempt = await db.assessmentAttempt.findUniqueOrThrow({ where: { id: view.attempt.id } });
     await expect(
-      db.attemptResponse.create({ data: { attemptId: attempt.id, assessmentId: attempt.assessmentId, assessmentQuestionId: foreignQ.id } }),
+      db.attemptResponse.create({ data: { attemptId: attempt.id, assessmentId: attempt.assessmentId, assessmentQuestionId: foreignQ.id, selectedOptionIds: [] } }),
     ).rejects.toThrow();
   });
 
@@ -670,7 +670,7 @@ describe("question randomisation", () => {
 
     const stored = await db.attemptResponse.findMany({ where: { attemptId: view.attempt.id }, select: { assessmentQuestionId: true, selectedOptionIds: true } });
     // Stored as option ids; shown here as the tokens the learner sent.
-    expect(new Map(stored.map((r) => [r.assessmentQuestionId, r.selectedOptionIds.map((id) => learnerOptionToken(view.attempt.id, r.assessmentQuestionId, id))]))).toEqual(
+    expect(new Map(stored.map((r) => [r.assessmentQuestionId, storedOptionIds(r.selectedOptionIds).map((id) => learnerOptionToken(view.attempt.id, r.assessmentQuestionId, id))]))).toEqual(
       new Map(chosen.map((c) => [c.assessmentQuestionId, c.selectedOptionIds])),
     );
     // 13 right × 2 marks − 2 wrong × 0.5 negative marks.

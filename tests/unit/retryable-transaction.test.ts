@@ -2,7 +2,7 @@
  * retryableTransaction (Task 2.5): atomic retries without duplicated side effects. MOCKED DATABASE: an
  * in-memory store whose interactive transactions work on a copy that is committed only if the callback
  * succeeds — as a real transaction is rolled back. Deadlocks are injected as the Prisma errors MySQL
- * produces (P2034). Nothing here runs against MySQL or PostgreSQL.
+ * produces (P2034). Nothing here runs against a database server.
  */
 import { testDatabaseUrl } from "../support/test-database-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +13,6 @@ type Attempt = { id: string; assessmentId: string; candidateId: string; learnerI
 type State = { attempts: Map<string, Attempt>; audits: Record<string, unknown>[] };
 
 const h = vi.hoisted(() => ({
-  provider: "mysql" as "mysql" | "postgresql",
   committed: null as unknown as State,
   /** Transaction attempts started (each $transaction call). */
   transactions: 0,
@@ -73,10 +72,8 @@ const fakeDb = {
 };
 
 vi.mock("@/server/db", () => ({ db: fakeDb }));
-// The real module (DATABASE_PROVIDERS, parseDatabaseProvider), with the provider switchable per test.
-vi.mock("@/server/db-provider", async (importOriginal) => ({ ...(await importOriginal<object>()), get databaseProvider() { return h.provider; } }));
 vi.mock("@/server/services/attempts", async (importOriginal) => ({ ...(await importOriginal<object>()), closeExpiredAttempts: async () => 0 }));
-vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects
 
 const { retryableTransaction, transaction, emitMonitoringEvent } = await import("@/server/realtime/publish");
 const { lockAttempt } = await import("@/server/services/attempt-lock");
@@ -91,7 +88,6 @@ let unsubscribe = () => {};
 let warn: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
-  h.provider = "mysql";
   h.transactions = 0;
   h.deadlockIn = new Set();
   h.deadlockAt = "afterAudit";
@@ -192,15 +188,6 @@ describe("a real exam service (lockAttempt) under an injected deadlock", () => {
     expect(published).toEqual([]);
   });
 
-  it("PostgreSQL: unchanged — the deadlock surfaces at once, nothing committed or published", async () => {
-    h.provider = "postgresql";
-    h.deadlockIn = new Set([1]);
-    await expect(lockAttempt(admin, { assessmentId: "exam-A", attemptId: "att-1", reason: "Leaving the exam repeatedly" }, NOW)).rejects.toMatchObject({ code: "P2034" });
-    expect(h.transactions).toBe(1);
-    expect(h.committed.audits).toEqual([]);
-    expect(published).toEqual([]);
-    expect(warn).not.toHaveBeenCalled();
-  });
 });
 
 /**

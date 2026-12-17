@@ -7,7 +7,7 @@ import { validateUpload } from "@/server/files/validate";
 import { recentlyRecorded, resetRecentlyRecorded } from "@/server/security/recent";
 import { devDatabaseProblem } from "../../scripts/db-guard";
 
-const DB = "postgresql://app:s3cr3t-value@db.internal:5432/assessment_prod";
+const DB = "mysql://app:s3cr3t-value@db.internal:3306/assessment_prod";
 const PROD_OK = {
   NODE_ENV: "production",
   DATABASE_URL: DB,
@@ -22,7 +22,7 @@ const PROD_OK = {
 
 describe("environment validation", () => {
   it("gives development safe local defaults", () => {
-    const e = parseEnv({ NODE_ENV: "development", DATABASE_URL: "postgresql://u:p@localhost:5432/assessment_dev" });
+    const e = parseEnv({ NODE_ENV: "development", DATABASE_URL: "mysql://u:p@localhost:3306/assessment_dev" });
     expect(e).toMatchObject({ STORAGE_DRIVER: "local", EMAIL_PROVIDER: "outbox", MALWARE_SCANNER: "none", APP_URL: "http://localhost:3000", TRUST_PROXY: false });
     expect(e).toMatchObject({ STAFF_SESSION_IDLE_MINUTES: 30, STAFF_SESSION_MAX_HOURS: 12, LEARNER_SESSION_IDLE_MINUTES: 120, RESULTS_ACCESS_DAYS: 30 });
   });
@@ -46,7 +46,7 @@ describe("environment validation", () => {
     expect(() => parseEnv({ ...PROD_OK, STORAGE_LOCAL_DIR: "relative/dir" })).toThrow(/absolute/);
     expect(() => parseEnv({ ...PROD_OK, EMAIL_PROVIDER: "test" })).toThrow(/EMAIL_PROVIDER "test"/);
     expect(() => parseEnv({ ...PROD_OK, MALWARE_SCANNER: "test" })).toThrow(/MALWARE_SCANNER "test"/);
-    expect(() => parseEnv({ ...PROD_OK, DATABASE_URL: "postgresql://u:p@db:5432/assessment_test" })).toThrow(/test database/);
+    expect(() => parseEnv({ ...PROD_OK, DATABASE_URL: "mysql://u:p@db:3306/assessment_test" })).toThrow(/test database/);
     expect(parseEnv(PROD_OK)).toMatchObject({ APP_URL: PROD_OK.APP_URL, TRUST_PROXY: true, EMAIL_PROVIDER: "outbox" });
   });
 
@@ -65,8 +65,8 @@ describe("environment validation", () => {
     expect(() => parseEnv({ ...PROD_OK, EXAM_OPTION_TOKEN_SECRET: Buffer.alloc(32, 7).toString("base64url") })).not.toThrow();
     expect(() => parseEnv({ ...PROD_OK, EXAM_OPTION_TOKEN_SECRET: "CHANGE_ME_GENERATE_32_RANDOM_BYTES" })).toThrow(/at least 32/); // the .env.example placeholder
     // Outside production it may be unset (the exam then refuses to deliver questions), but never weak.
-    expect(() => parseEnv({ NODE_ENV: "development", DATABASE_URL: "postgresql://u:p@localhost:5432/assessment_dev" })).not.toThrow();
-    expect(() => parseEnv({ NODE_ENV: "development", DATABASE_URL: "postgresql://u:p@localhost:5432/assessment_dev", EXAM_OPTION_TOKEN_SECRET: weak })).toThrow(/at least 32/);
+    expect(() => parseEnv({ NODE_ENV: "development", DATABASE_URL: "mysql://u:p@localhost:3306/assessment_dev" })).not.toThrow();
+    expect(() => parseEnv({ NODE_ENV: "development", DATABASE_URL: "mysql://u:p@localhost:3306/assessment_dev", EXAM_OPTION_TOKEN_SECRET: weak })).toThrow(/at least 32/);
   });
 
   it("`next build` isn't a server start: production rules are checked when the server starts instead", () => {
@@ -77,13 +77,13 @@ describe("environment validation", () => {
 
 describe("development-only database commands", () => {
   it("refuse production, non-development databases and a missing URL", () => {
-    expect(devDatabaseProblem("reset", { NODE_ENV: "production", DATABASE_URL: "postgresql://u:p@h/assessment_dev" })).toMatch(/production/);
+    expect(devDatabaseProblem("reset", { NODE_ENV: "production", DATABASE_URL: "mysql://u:p@h/assessment_dev" })).toMatch(/production/);
     expect(devDatabaseProblem("reset", { DATABASE_URL: DB })).toMatch(/doesn't look like a development database/);
     expect(devDatabaseProblem("reset", { DATABASE_URL: DB })).not.toContain("s3cr3t-value");
     expect(devDatabaseProblem("reset", {})).toMatch(/not set/);
-    expect(devDatabaseProblem("reset", { DATABASE_URL: "postgresql://u:p@localhost:5432/assessment_dev" })).toBeNull();
-    expect(devDatabaseProblem("reset", { DATABASE_URL: "postgresql://u:p@localhost:5432/assessment_test" })).toBeNull();
-    expect(devDatabaseProblem("reset", { DATABASE_URL: "postgresql://u:p@localhost:5432/scratch", ALLOW_DEV_DB_COMMAND: "scratch" })).toBeNull();
+    expect(devDatabaseProblem("reset", { DATABASE_URL: "mysql://u:p@localhost:3306/assessment_dev" })).toBeNull();
+    expect(devDatabaseProblem("reset", { DATABASE_URL: "mysql://u:p@localhost:3306/assessment_test" })).toBeNull();
+    expect(devDatabaseProblem("reset", { DATABASE_URL: "mysql://u:p@localhost:3306/scratch", ALLOW_DEV_DB_COMMAND: "scratch" })).toBeNull();
   });
 });
 

@@ -7,17 +7,15 @@ export async function register() {
   // `next build` is not a server start: the runtime environment is checked when the server starts.
   if (process.env.NEXT_RUNTIME === "nodejs" && process.env.NEXT_PHASE !== "phase-production-build") {
     try {
-      // Loading it can itself throw (a module that validates configuration as it loads, e.g. an
-      // invalid DB_PROVIDER): that must stop the server too, not leave Next.js running without it.
+      // Loading it can itself throw (a module that validates configuration as it loads): that must
+      // stop the server too, not leave Next.js running without it.
       await import("./instrumentation-node");
     } catch (err) {
       exitOnStartupError(err);
     }
-    // MySQL: also check the database sessions (READ COMMITTED, UTC). Nothing changes for PostgreSQL.
-    if (process.env.DB_PROVIDER?.trim() === "mysql") {
-      const { checkDatabaseSessionOrExit } = await import("./instrumentation-db");
-      await checkDatabaseSessionOrExit();
-    }
+    // Then check the database sessions (READ COMMITTED, UTC).
+    const { checkDatabaseSessionOrExit } = await import("./instrumentation-db");
+    await checkDatabaseSessionOrExit();
   }
 }
 

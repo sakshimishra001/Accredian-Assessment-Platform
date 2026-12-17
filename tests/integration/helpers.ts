@@ -1,47 +1,37 @@
 import { AssessmentStatus, ExamCredentialStatus, Role, UserStatus } from "@/generated/prisma/enums";
 import { hashPassword } from "@/server/auth/password";
 import type { SessionUser } from "@/server/auth/session";
-import { databaseProvider, db } from "@/server/db";
+import { toStringArray } from "@/lib/json-arrays";
+import { db } from "@/server/db";
 import { resetLoginThrottle } from "@/server/security/login-throttle";
 import { resetRecentlyRecorded } from "@/server/security/recent";
 import { addPaperQuestion, addSection, createQuestionPaper } from "@/server/services/question-papers";
-import { checkConnectedTestDatabase } from "./test-database-guard";
 
 export const TEST_PASSWORD = "correct-horse-battery";
 
-/**
- * A Prisma filter on one top-level key of a JSON column, on either database: PostgreSQL takes the path
- * as an array (["key"]), MySQL as a JSON path string ("$.key"). Typed loosely because each generated
- * client accepts only its own form.
- */
+/** A Prisma filter on one top-level key of a JSON column (MySQL JSON path "$.key"). */
 export function jsonKeyEquals(key: string, equals: unknown): never {
-  return (databaseProvider === "mysql" ? { path: `$.${key}`, equals } : { path: [key], equals }) as never;
+  return { path: `$.${key}`, equals } as never;
+}
+
+/**
+ * A stored `AttemptResponse.selectedOptionIds` (a JSON column) as `string[]`, checked the way the
+ * application reads it (src/lib/json-arrays.ts).
+ */
+export function storedOptionIds(value: unknown): string[] {
+  return toStringArray(value, "AttemptResponse.selectedOptionIds");
 }
 
 let cachedHash: string | undefined;
 
 export async function resetDatabase() {
-  if (databaseProvider === "mysql") {
-    // MySQL (vitest.mysql.config.mts): the same tables as the TRUNCATE … CASCADE below, emptied on a
-    // separate connection that first checks DATABASE() = assessment_test on MySQL 8.4 (mysql-reset.ts).
-    const { emptyMysqlTestDatabase } = await import("./mysql-reset");
-    await emptyMysqlTestDatabase(process.env.DATABASE_URL ?? "", "reset");
-    resetLoginThrottle();
-    resetRecentlyRecorded();
-    return;
-  }
-  // Defence in depth (getTestDatabaseUrl already checks the URL): never wipe any database but assessment_test.
-  const [{ name }] = await db.$queryRawUnsafe<{ name: string }[]>("SELECT current_database() AS name");
-  checkConnectedTestDatabase(name, process.env.NODE_ENV);
-  // In-process sign-in throttle counters are per process; start each test clean.
+  // The application tables, emptied on a separate connection that first checks DATABASE() =
+  // assessment_test on MySQL 8.4 (mysql-reset.ts). In-process sign-in throttle counters are per
+  // process; start each test clean.
+  const { emptyMysqlTestDatabase } = await import("./mysql-reset");
+  await emptyMysqlTestDatabase(process.env.DATABASE_URL ?? "", "reset");
   resetLoginThrottle();
   resetRecentlyRecorded();
-  await db.$executeRawUnsafe(
-    `TRUNCATE TABLE "paper_questions", "paper_sections", "question_papers", "exam_credentials", "assessment_candidates", "assessment_questions", "assessments", "question_options", "questions",
-      "audit_logs", "batch_members", "batches", "courses", "sessions", "users",
-      "stored_files", "paper_question_materials", "answer_attachments", "communication_templates", "assessment_communication_settings", "communication_logs",
-      "password_tokens" CASCADE`,
-  );
 }
 
 /**

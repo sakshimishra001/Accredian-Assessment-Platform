@@ -335,11 +335,10 @@ describe("GCS evidence images", () => {
 });
 
 describe("GCS configuration", () => {
-  // Parsed as an explicit source (parseEnv never reads process.env), so DB_PROVIDER defaults to
-  // postgresql here and this URL is valid under both the PostgreSQL and the MySQL test runs.
+  // Parsed as an explicit source (parseEnv never reads process.env).
   const PROD = {
     NODE_ENV: "production",
-    DATABASE_URL: "postgresql://u:p@db.internal:5432/assessment",
+    DATABASE_URL: "mysql://u:p@db.internal:3306/assessment",
     APP_URL: "https://assessments.example.org",
     EMAIL_PROVIDER: "outbox",
     MALWARE_SCANNER: "none",

@@ -23,7 +23,7 @@ export interface IssuedLearnerPassword {
   password: string;
 }
 
-/** Learners per UPDATE statement (3 bind parameters each — far below PostgreSQL's limit). */
+/** Learners per UPDATE statement (3 bind parameters each — far below MySQL's 65,535 limit). */
 const UPDATE_CHUNK = 1000;
 
 /** One fresh password per learner, all different within the batch (a collision is only re-drawn). */

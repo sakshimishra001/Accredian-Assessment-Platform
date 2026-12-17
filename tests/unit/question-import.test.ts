@@ -80,7 +80,7 @@ const fakeDb = {
 };
 
 vi.mock("@/server/db", () => ({ db: fakeDb }));
-vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 
 const { createPaperFromImport, saveImportToPaper, parseQuestionImport } = await import("@/server/services/question-import");
 const { Prisma } = await import("@/generated/prisma/client");
@@ -268,13 +268,13 @@ describe("all-or-nothing, with clear errors", () => {
 
   it("an expired transaction (P2028) becomes a clear message — no database internals", async () => {
     failOn = "question.createMany";
-    failWith = new Prisma.PrismaClientKnownRequestError("Transaction API error: A query cannot be executed on an expired transaction. postgres://user:secret@host", { code: "P2028", clientVersion: "7.10.0" });
+    failWith = new Prisma.PrismaClientKnownRequestError("Transaction API error: A query cannot be executed on an expired transaction. mysql://user:secret@host", { code: "P2028", clientVersion: "7.10.0" });
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     const err = await createPaperFromImport(admin, details, parse(mcqCsv(50))).catch((e) => e);
     spy.mockRestore();
     expect(err).toBeInstanceOf(ConflictError);
     expect(err.message).toMatch(/took too long.*nothing was saved/);
-    expect(err.message).not.toMatch(/postgres|secret|P2028|transaction API/i);
+    expect(err.message).not.toMatch(/mysql:\/\/|secret|P2028|transaction API/i);
     expect(committed.papers).toHaveLength(0);
   });
 

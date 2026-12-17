@@ -1,9 +1,8 @@
 /**
  * List columns stored as arrays of strings: `AttemptResponse.selectedOptionIds` and
- * `PaperQuestion.allowedFileTypes`. PostgreSQL stores them as `text[]` (Prisma returns `string[]`);
- * the MySQL schema stores them as JSON arrays (Prisma returns `JsonValue`). Every read goes through
- * `toStringArray`, so the rest of the code always gets a checked `string[]`, whichever database
- * is behind it.
+ * `PaperQuestion.allowedFileTypes`. The MySQL schema stores them as JSON arrays (Prisma returns
+ * `JsonValue`). Every read goes through `toStringArray`, so the rest of the code always gets a
+ * checked `string[]`.
  */
 
 /** Stored data isn't in the shape the application wrote. An internal fault, never a user error. */

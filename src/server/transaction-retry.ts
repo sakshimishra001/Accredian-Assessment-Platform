@@ -1,6 +1,5 @@
 import "server-only";
 import { Prisma } from "@/generated/prisma/client";
-import type { DatabaseProvider } from "./db-provider";
 
 /*
  * Bounded retries for transactions that failed for a transient, concurrency-related reason. Only
@@ -11,7 +10,7 @@ import type { DatabaseProvider } from "./db-provider";
 
 /** Why a transaction failed transiently. Anything else is permanent and never retried. */
 export type TransientKind =
-  /** P2034: write conflict or deadlock (PostgreSQL 40001 / 40P01, MySQL 1213). The transaction was rolled back. */
+  /** P2034: write conflict or deadlock (MySQL 1213). The transaction was rolled back. */
   | "WRITE_CONFLICT_OR_DEADLOCK"
   /** MySQL 1205: lock wait timeout (Prisma has no code for it: P2039 with the MySQL error number). */
   | "LOCK_WAIT_TIMEOUT";
@@ -43,17 +42,11 @@ export interface RetryPolicy {
 }
 
 /**
- * Per database:
- * - PostgreSQL: no retries — exactly the behaviour before this module (it runs READ COMMITTED and its
- *   deadlocks are rare; enabling retries there is a separate decision).
- * - MySQL: up to 3 attempts on deadlock / write conflict. InnoDB rolls the victim back at once, so a
- *   quick retry usually succeeds. A lock wait timeout is NOT retried: the request has already waited
- *   innodb_lock_wait_timeout (50 s by default) and another wait would outlast any request budget.
+ * The policy for MySQL: up to 3 attempts on deadlock / write conflict. InnoDB rolls the victim back at
+ * once, so a quick retry usually succeeds. A lock wait timeout is NOT retried: the request has already
+ * waited innodb_lock_wait_timeout (50 s by default) and another wait would outlast any request budget.
  */
-export const TRANSACTION_RETRY_POLICIES: Readonly<Record<DatabaseProvider, RetryPolicy>> = {
-  postgresql: { maxAttempts: 1, retryOn: [], baseDelayMs: 0, maxDelayMs: 0 },
-  mysql: { maxAttempts: 3, retryOn: ["WRITE_CONFLICT_OR_DEADLOCK"], baseDelayMs: 20, maxDelayMs: 200 },
-};
+export const TRANSACTION_RETRY_POLICY: Readonly<RetryPolicy> = { maxAttempts: 3, retryOn: ["WRITE_CONFLICT_OR_DEADLOCK"], baseDelayMs: 20, maxDelayMs: 200 };
 
 /** Delay before the retry that follows failed attempt `failedAttempt` (1-based). */
 export function backoffMs(policy: RetryPolicy, failedAttempt: number, random: () => number = Math.random): number {

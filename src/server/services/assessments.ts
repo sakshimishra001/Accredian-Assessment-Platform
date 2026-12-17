@@ -31,7 +31,6 @@ import {
 import { marksSchema } from "@/lib/validation/common";
 import { AuditAction, recordAudit } from "../audit";
 import { sqlDialect } from "../sql-dialect";
-import { insensitive } from "../db-filters";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin } from "../authz";
 import { db, type DbTx } from "../db";
@@ -147,7 +146,7 @@ export async function listAssessments(actor: SessionUser, filters: AssessmentLis
   if (filters.status) where.status = filters.status;
   else if (!filters.includeArchived) where.status = { not: AssessmentStatus.ARCHIVED };
   const q = filters.q?.trim();
-  if (q) where.name = insensitive({ contains: q });
+  if (q) where.name = { contains: q };
 
   const [rows, statusCounts] = await Promise.all([
     db.assessment.findMany({
@@ -869,9 +868,9 @@ export async function listAddableQuestions(
     type: filters.type && allowedTypes.includes(filters.type) ? filters.type : { in: allowedTypes },
   };
   const q = filters.q?.trim();
-  if (q) where.OR = [{ text: insensitive({ contains: q }) }, { topic: insensitive({ contains: q }) }];
+  if (q) where.OR = [{ text: { contains: q } }, { topic: { contains: q } }];
   const topic = filters.topic?.trim();
-  if (topic) where.topic = insensitive({ equals: topic });
+  if (topic) where.topic = { equals: topic };
 
   const rows = await db.question.findMany({
     where,

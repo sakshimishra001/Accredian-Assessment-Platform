@@ -5,7 +5,7 @@ import { db } from "@/server/db";
 import { assertCanProctor, assignProctor, listAssessmentProctors, listProctorOptions, unassignProctor } from "@/server/services/proctor-assignments";
 import { createAssessmentRow, createUser, resetDatabase } from "./helpers";
 
-/* Proctor dashboard, phase 1: proctor assignment and assertCanProctor, against PostgreSQL. */
+/* Proctor dashboard, phase 1: proctor assignment and assertCanProctor, against the test database. */
 
 beforeEach(resetDatabase);
 afterAll(() => db.$disconnect());

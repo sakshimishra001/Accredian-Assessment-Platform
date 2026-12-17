@@ -84,7 +84,7 @@ describe("SupabaseStorage", () => {
 });
 
 describe("Supabase storage settings", () => {
-  const DB = "postgresql://u:p@db.internal:5432/assessment";
+  const DB = "mysql://u:p@db.internal:3306/assessment";
   const PROD = {
     NODE_ENV: "production",
     DATABASE_URL: DB,

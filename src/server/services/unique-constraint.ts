@@ -16,10 +16,9 @@ const strings = (value: unknown): string[] =>
 /**
  * The constraint behind a unique violation (P2002), read from its structured metadata only.
  *
- * Prisma 7 driver adapters report it as `meta.driverAdapterError.cause.constraint`: `{ index }`
- * (PostgreSQL when the server names the constraint; MySQL always) or `{ fields }` (PostgreSQL
- * otherwise). Older engines used `meta.target` (index name or column list). The error message is
- * never used: on MySQL it contains the duplicate value itself ("Duplicate entry 'Decode 2026' for
+ * Prisma 7 driver adapters report it as `meta.driverAdapterError.cause.constraint`: `{ index }` on
+ * MySQL (`{ fields }` is still read, as other adapters report it that way). Older engines used
+ * `meta.target` (index name or column list). The error message is never used: on MySQL it contains the duplicate value itself ("Duplicate entry 'Decode 2026' for
  * key …"), which could be mistaken for a column name. Returns null for any other error.
  */
 export function uniqueViolation(err: unknown): UniqueViolation | null {

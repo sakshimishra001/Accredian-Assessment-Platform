@@ -8,13 +8,13 @@ import type { AttemptView, ExamQuestion } from "@/server/services/attempts";
 import { assignBatchToAssessment, removeCandidate } from "@/server/services/candidates";
 import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { updateQuestion } from "@/server/services/questions";
-import { assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, createUser, hoursFromNow, mcqSingle, resetDatabase, shortAnswer } from "./helpers";
+import { assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, createUser, hoursFromNow, mcqSingle, resetDatabase, shortAnswer, storedOptionIds } from "./helpers";
 import { learnerOptionToken } from "@/server/security/option-tokens";
 
 /*
  * The learner exam flow through its server actions, end to end against assessment_test: exam
  * sign-in (cookie session scoped to one assessment), start/resume, autosave, submit — with the
- * attempt service, PostgreSQL and the real clock.
+ * attempt service, the MySQL test database and the real clock.
  */
 
 // --- Next.js request APIs: a cookie jar holding the signed-in user's session ----------------
@@ -270,7 +270,7 @@ describe("answers and autosave", () => {
     expect(ok(await save(4, 0))).toMatchObject({ saved: 0, ignored: 1 });
     // Stored as the option id; compared as the attempt's token the learner sent.
     const stored = await db.attemptResponse.findFirstOrThrow({ where: { attemptId } });
-    expect({ ...stored, selectedOptionIds: stored.selectedOptionIds.map((id) => learnerOptionToken(attemptId, stored.assessmentQuestionId, id)) }).toMatchObject({ selectedOptionIds: [single.options[1].id], clientSeq: 5 });
+    expect({ ...stored, selectedOptionIds: storedOptionIds(stored.selectedOptionIds).map((id) => learnerOptionToken(attemptId, stored.assessmentQuestionId, id)) }).toMatchObject({ selectedOptionIds: [single.options[1].id], clientSeq: 5 });
     expect(await db.attemptResponse.count()).toBe(1);
   });
 
@@ -342,7 +342,7 @@ describe("submission", () => {
     // A fresh read: the attempt and its answers are persisted exactly as submitted.
     const row = await db.assessmentAttempt.findUniqueOrThrow({ where: { id: attemptId }, include: { responses: { orderBy: { createdAt: "asc" } } } });
     expect(row).toMatchObject({ status: "SUBMITTED", submittedAt: expect.any(Date), learnerId: learners[0].id });
-    expect(row.responses.map((r) => [r.selectedOptionIds.map((id) => learnerOptionToken(attemptId, r.assessmentQuestionId, id)), r.textAnswer])).toEqual([
+    expect(row.responses.map((r) => [storedOptionIds(r.selectedOptionIds).map((id) => learnerOptionToken(attemptId, r.assessmentQuestionId, id)), r.textAnswer])).toEqual([
       [[single.options[1].id], null],
       [[], "Final answer"],
     ]);

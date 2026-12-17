@@ -11,7 +11,7 @@ import { assignProctor, unassignProctor } from "@/server/services/proctor-assign
 import { getProctorAttempt, getProctorMonitoring, listProctorAssessments } from "@/server/services/proctor-monitoring";
 import { assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, hoursFromNow, resetDatabase } from "./helpers";
 
-/* Proctor dashboard, phase 2: read-only monitoring against PostgreSQL. */
+/* Proctor dashboard, phase 2: read-only monitoring against the test database. */
 
 beforeEach(resetDatabase);
 afterAll(() => db.$disconnect());

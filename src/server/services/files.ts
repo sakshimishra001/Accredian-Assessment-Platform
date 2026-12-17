@@ -21,7 +21,7 @@ import { withOpenAttempt } from "./attempts";
 /*
  * Files: supporting materials (admin, on questions of draft papers) and learner answer uploads
  * (on the learner's own open attempt). Bytes go to the storage provider under a server-generated
- * key; PostgreSQL keeps the metadata. Every read is authorised against the file's context.
+ * key; the database keeps the metadata. Every read is authorised against the file's context.
  */
 
 export interface Upload {

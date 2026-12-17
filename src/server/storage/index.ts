@@ -10,7 +10,7 @@ import { GcsStorage } from "./gcs";
 
 /*
  * Storage abstraction. The application stores and reads file bytes only through this interface,
- * using opaque keys it generated itself; PostgreSQL keeps the metadata (see StoredFile). Drivers:
+ * using opaque keys it generated itself; the database keeps the metadata (see StoredFile). Drivers:
  * a local folder (development), memory (tests), a private Supabase Storage bucket and private Google
  * Cloud Storage buckets (storage/gcs.ts). New files go to STORAGE_DRIVER; files written earlier are
  * read from the driver recorded with them, which must be STORAGE_DRIVER or in STORAGE_READ_DRIVERS.

@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { DatabaseConfigError, MYSQL_TLS_MODES, mysqlConnectionFromUrl, parseMysqlTlsCa } from "./db-mysql-config";
-import { DATABASE_PROVIDERS } from "./db-provider";
 import { REDIS_KEY_PREFIX_PATTERN } from "./redis/prefix";
 
 /** An absolute https:// URL with a host (no credentials echoed when it isn't). */
@@ -31,20 +30,15 @@ const GCS_BUCKET_RE = /^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$/;
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
-  /**
-   * The database: "postgresql" (default, the current database) or "mysql" (MySQL 8.4). It must match
-   * the Prisma client the app is built with (see docs/implementation/mysql/CLIENT_TOOLING.md).
-   */
-  DB_PROVIDER: z.enum(DATABASE_PROVIDERS).default("postgresql"),
-  /** postgresql://… for PostgreSQL; mysql://user:password@host:3306/database for MySQL (checked below). */
+  /** The MySQL 8.4 database: mysql://user:password@host:3306/database (checked below). */
   DATABASE_URL: z.string({ error: "DATABASE_URL is required. Copy .env.example to .env and set it." }),
   /**
-   * MySQL only: the most connections this process opens (default 5 per web instance; the worker's
+   * The most connections this process opens (default 5 per web instance; the worker's
    * budget is 10). See docs/implementation/phase-3a/DATABASE_CONNECTION_CAPACITY.md.
    */
   DB_POOL_MAX: z.coerce.number().int().min(1).max(50).default(5),
   /**
-   * MySQL only: encryption of the database connection (src/server/db-mysql-config.ts). "off" (default):
+   * Encryption of the database connection (src/server/db-mysql-config.ts). "off" (default):
    * no TLS — use only over a private network path. "verify": TLS with the server certificate and host
    * name checked (required for a database reached over the internet).
    */
@@ -195,21 +189,14 @@ const envSchema = z.object({
     .optional()
     .refine((v) => v === undefined || decodeSecret(v).length >= 32, "EXAM_OPTION_TOKEN_SECRET must be at least 32 random bytes, hex or base64 encoded (see .env.example)"),
 }).superRefine((v, ctx) => {
-  // The URL must suit the chosen database (never echoed: it holds the password).
-  if (v.DB_PROVIDER === "postgresql") {
-    if (!/^postgres(ql)?:\/\/.+/.test(v.DATABASE_URL)) ctx.addIssue({ code: "custom", path: ["DATABASE_URL"], message: "DATABASE_URL must be a postgresql:// connection string" });
-  } else {
-    try {
-      mysqlConnectionFromUrl(v.DATABASE_URL);
-    } catch (err) {
-      ctx.addIssue({ code: "custom", path: ["DATABASE_URL"], message: err instanceof DatabaseConfigError ? err.message : "DATABASE_URL is not a valid MySQL connection string" });
-    }
+  // The URL must be a MySQL connection string (never echoed: it holds the password).
+  try {
+    mysqlConnectionFromUrl(v.DATABASE_URL);
+  } catch (err) {
+    ctx.addIssue({ code: "custom", path: ["DATABASE_URL"], message: err instanceof DatabaseConfigError ? err.message : "DATABASE_URL is not a valid MySQL connection string" });
   }
   // MySQL TLS settings: refused where they would silently do nothing (never echoed: the CA is not secret,
   // but it is long and errors name settings only).
-  if (v.MYSQL_TLS === "verify" && v.DB_PROVIDER !== "mysql") {
-    ctx.addIssue({ code: "custom", path: ["MYSQL_TLS"], message: "applies only when DB_PROVIDER is mysql" });
-  }
   if (v.MYSQL_TLS_CA !== undefined && v.MYSQL_TLS_CA.trim() !== "") {
     if (v.MYSQL_TLS !== "verify") {
       ctx.addIssue({ code: "custom", path: ["MYSQL_TLS_CA"], message: "is used only with MYSQL_TLS=verify; set MYSQL_TLS=verify or unset MYSQL_TLS_CA" });
@@ -271,7 +258,7 @@ const LOCAL_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$/i;
 /** The private bucket used when SUPABASE_STORAGE_BUCKET isn't set. */
 export const DEFAULT_SUPABASE_BUCKET = "assessment-files";
 
-/** The database name of a postgresql:// or mysql:// URL ("" if it can't be parsed). */
+/** The database name of a mysql:// URL ("" if it can't be parsed). */
 export function databaseName(url: string): string {
   try {
     return decodeURIComponent(new URL(url).pathname.replace(/^\//, ""));

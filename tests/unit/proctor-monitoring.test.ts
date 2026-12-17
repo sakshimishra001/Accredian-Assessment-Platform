@@ -5,7 +5,7 @@ import { summarizeEvents, summarizeViolations } from "@/lib/proctoring/violation
 /*
  * Proctor dashboard, phase 2: read-only monitoring. The real services run against an in-memory
  * stand-in for the database whose queries apply their where-clauses, so scoping mistakes fail here.
- * tests/integration/proctor-monitoring.test.ts covers the same against PostgreSQL.
+ * tests/integration/proctor-monitoring.test.ts covers the same against the MySQL test database.
  */
 
 const NOW = new Date("2026-10-22T10:00:00Z");
@@ -103,7 +103,7 @@ const fakeDb = {
 vi.mock("@/server/db", () => ({ db: fakeDb }));
 vi.mock("@/server/services/assessments", () => ({ syncTimeBasedStatuses: async () => undefined, creditPause: async () => undefined }));
 vi.mock("@/server/services/attempts", async (importOriginal) => ({ ...(await importOriginal<object>()), closeExpiredAttempts: async () => 0 }));
-vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 
 const { listProctorAssessments, getProctorMonitoring, getProctorAttempt, authorizeMonitoringStream, getProctorViolationAlert } = await import("@/server/services/proctor-monitoring");
 const { manualActionText, timelineRows } = await import("@/app/proctor/assessments/[id]/attempts/[attemptId]/proctor-timeline");

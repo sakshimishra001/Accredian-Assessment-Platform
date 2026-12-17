@@ -13,12 +13,12 @@ So exams close within about 30 seconds (plus a few seconds' scheduling check), w
 
 | Purpose | Command |
 |---|---|
-| Compile (at image build time, with the same `DB_PROVIDER` as `npm run build`) | `npm run build:scripts` |
+| Compile (at image build time) | `npm run build:scripts` |
 | Run, production (plain `node`; no tsx, Prisma CLI or other dev dependency) | `npm run jobs:start`, i.e. `node --conditions=react-server --enable-source-maps dist/scripts/job-worker.mjs` |
 | One controlled run: schedule this slot, run what is due, exit | `npm run jobs:start -- --until-idle` |
 | Development, from source | `npm run jobs:work` (optionally `-- --until-idle`) |
 
-Migrations are a separate deployment step (`npm run db:deploy:mysql`). The worker never applies them.
+Migrations are a separate deployment step (`npm run db:deploy`). The worker never applies them.
 
 You can run several worker copies; each job is claimed by exactly one of them. One worker is enough for the time sweep.
 
@@ -28,7 +28,6 @@ The worker validates the same environment as the web server when it starts, and 
 
 | Variable | Required | Notes |
 |---|---|---|
-| `DB_PROVIDER` | yes (`mysql`) | Must match the database the scripts were compiled for. Otherwise the worker refuses to start. |
 | `DATABASE_URL` | yes | `mysql://user:password@host:3306/database`. The database name must not contain "test" in production. |
 | `DB_POOL_MAX` | no (default 5) | The worker needs only a few connections. 2–5 is enough. |
 | `NODE_ENV` | `production` | Turns on the production configuration checks. |

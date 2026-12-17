@@ -49,14 +49,12 @@ export interface RecoveredJob extends ExpiredJob {
 }
 
 /**
- * The job table operations, one implementation per database (store-postgresql.ts, store-mysql.ts).
+ * The job table operations (store-mysql.ts).
  * Each method is one short statement or one short transaction; none runs handler code or I/O.
  * Methods that return a boolean are ownership-checked: false means this claim no longer owns the job
  * (lease expired, recovered or taken over) and nothing was written.
  */
 export interface JobStore {
-  readonly provider: "postgresql" | "mysql";
-
   /**
    * Claim up to `limit` PENDING jobs of the given types that are due (runAt <= database now), oldest
    * runAt first. Rows another worker is claiming are skipped, never claimed twice. Each claimed job

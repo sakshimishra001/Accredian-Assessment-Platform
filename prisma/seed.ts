@@ -6,9 +6,8 @@
  */
 import "dotenv/config";
 import bcrypt from "bcryptjs";
-// The application's client: the generated client and driver adapter of the configured database
-// (DB_PROVIDER; npm run db:seed for PostgreSQL, npm run db:seed:mysql for MySQL). Creating it doesn't
-// connect; the guard below runs before any query.
+// The application's client: the generated MySQL client and its driver adapter (DATABASE_URL must be
+// mysql://). Creating it doesn't connect; the guard below runs before any query.
 import { ExamCredentialStatus, Role } from "@/generated/prisma/enums";
 import { db as prisma } from "../src/server/db";
 import { generateExamCode } from "../src/server/auth/exam-code";

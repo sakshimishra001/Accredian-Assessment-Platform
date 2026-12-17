@@ -9,8 +9,8 @@
  *
  * A misconfigured environment stops it before any email is touched: exit code 1 and the reason,
  * without a stack trace. That covers an invalid OUTBOX_POLL_SECONDS (checked first, in both modes,
- * before the database client is loaded), an invalid DB_PROVIDER, a missing DATABASE_URL, a
- * DB_PROVIDER for another build and wrong MySQL session settings.
+ * before the database client is loaded), a missing or invalid DATABASE_URL and wrong MySQL session
+ * settings.
  *
  * Signals (both modes), handled like the jobs worker (installShutdownSignals): the first SIGTERM or
  * SIGINT claims nothing more and lets the email being sent finish (grace 8 s); the emails the pass
@@ -51,9 +51,9 @@ async function main(): Promise<number> {
   // must end in the one-line message below, not an uncaught stack trace.
   const [{ env }, { verifyDatabaseSession }] = await Promise.all([import("../src/server/env"), import("../src/server/db-session-check")]);
   const config = env(); // fail fast on a misconfigured environment
-  const { db } = await import("../src/server/db"); // refuses a DB_PROVIDER this build isn't for (creates the client; no connection yet)
+  const { db } = await import("../src/server/db"); // creates the client (no connection yet)
   disconnect = () => db.$disconnect();
-  await verifyDatabaseSession(); // MySQL: sessions must run READ COMMITTED in UTC (no-op for PostgreSQL)
+  await verifyDatabaseSession(); // sessions must run READ COMMITTED in UTC
   const { deliverPendingEmails } = await import("../src/server/email/outbox");
   bound.deliver = (signal) => deliverPendingEmails({ signal });
 

@@ -21,6 +21,5 @@ if (url.protocol !== ALLOWED.protocol || url.hostname !== ALLOWED.host || url.po
 if (!process.env.MYSQL_TEST_SERVER_UUID?.trim()) throw new Error("Refusing to run the outbox lease tests: MYSQL_TEST_SERVER_UUID is not set.");
 if (process.env.NODE_ENV === "production") throw new Error("Refusing to run integration tests with NODE_ENV=production.");
 
-process.env.DB_PROVIDER = "mysql";
 process.env.DATABASE_URL = raw;
 process.env.MYSQL_TEST_TARGET = "outbox_it";

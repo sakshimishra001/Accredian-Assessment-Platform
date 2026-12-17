@@ -17,7 +17,7 @@ export const metadata: Metadata = { title: "Assessment" };
 
 const TABS: DetailTab[] = ["overview", "paper", "learners", "proctors"];
 
-/** One assessment, loaded from PostgreSQL: settings, its frozen question paper and its candidates. */
+/** One assessment, loaded from the database: settings, its frozen question paper and its candidates. */
 export default async function AssessmentPage({ params, searchParams }: PageProps<"/admin/assessments/[id]">) {
   const actor = await requireRole(Role.ADMIN);
   const { id } = await params;

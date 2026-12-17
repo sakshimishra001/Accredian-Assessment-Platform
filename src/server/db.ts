@@ -1,32 +1,20 @@
 import "server-only";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
-import { builtFor, createDriverAdapter } from "@/server/db-driver";
-import { databaseProvider, type DatabaseProvider } from "./db-provider";
+import { createDriverAdapter } from "@/server/db-driver";
 
 /*
- * The application's database client. Each build is for one database (config/database-target.cjs):
- * DB_PROVIDER at build time selects both the generated Prisma client (`@/generated/prisma/*`) and the
- * driver adapter (`@/server/db-driver`), so only that database's driver is ever loaded. At run time
- * DB_PROVIDER must name the same database; otherwise the server refuses to start here instead of
- * misbehaving later. (Always import the driver as `@/server/db-driver`: a relative import would bypass
- * the build-time selection.)
+ * The application's database client: the Prisma client generated from prisma/schema.prisma (MySQL 8.4)
+ * with the MariaDB driver adapter (db-driver.ts).
  */
 
-export { databaseProvider, type DatabaseProvider };
-
-const BUILD_HINT =
-  "Build the application with the same DB_PROVIDER the server runs with — PostgreSQL: `npm run db:generate` then `npm run build`; " +
-  "MySQL: `npm run db:generate:mysql` then `npm run build` with DB_PROVIDER=mysql.";
+const BUILD_HINT = "Generate the Prisma client (`npm run db:generate`) and rebuild the application (`npm run build`).";
 
 function createClient() {
-  if (databaseProvider !== builtFor) {
-    throw new Error(`DB_PROVIDER="${databaseProvider}", but this build of the application is for ${builtFor}. ${BUILD_HINT}`);
-  }
   try {
     return new PrismaClient({ adapter: createDriverAdapter() });
   } catch (err) {
     if (err instanceof Prisma.PrismaClientInitializationError) {
-      throw new Error(`The database client couldn't be created for DB_PROVIDER="${databaseProvider}" (${err.message}). ${BUILD_HINT}`, { cause: err });
+      throw new Error(`The database client couldn't be created (${err.message}). ${BUILD_HINT}`, { cause: err });
     }
     throw err;
   }

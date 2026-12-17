@@ -61,7 +61,7 @@ async function courseAndBatch() {
 describe("course actions", () => {
   beforeEach(() => signInAs(Role.ADMIN));
 
-  it("creates a course in PostgreSQL and refreshes the pages", async () => {
+  it("creates a course in the database and refreshes the pages", async () => {
     const { id } = ok(await actions.createCourseAction({ code: " ds-101 ", name: "Data Science", description: "Foundations" }));
     expect(await db.course.findUniqueOrThrow({ where: { id } })).toMatchObject({ code: "DS-101", name: "Data Science", description: "Foundations", isActive: true });
     expect(revalidatePath).toHaveBeenCalledWith("/admin/courses");

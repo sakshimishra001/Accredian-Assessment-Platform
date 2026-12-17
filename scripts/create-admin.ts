@@ -7,8 +7,8 @@
  * that person sets their own password. Nothing secret is stored: only the link's SHA-256 hash.
  * Further staff accounts are created by an administrator in Users & Roles.
  *
- * The configuration is checked before anything is asked or written (invalid DB_PROVIDER, missing
- * DATABASE_URL, a DB_PROVIDER for another build, wrong MySQL session settings): exit code 1 and the
+ * The configuration is checked before anything is asked or written (a missing or invalid
+ * DATABASE_URL, wrong MySQL session settings): exit code 1 and the
  * reason, without a stack trace.
  */
 import "dotenv/config";
@@ -27,9 +27,9 @@ async function main() {
   // must end in the one-line message below, not an uncaught stack trace.
   const [{ env }, { verifyDatabaseSession }] = await Promise.all([import("../src/server/env"), import("../src/server/db-session-check")]);
   env();
-  const { db } = await import("../src/server/db"); // refuses a DB_PROVIDER this build isn't for (no connection yet)
+  const { db } = await import("../src/server/db"); // creates the client (no connection yet)
   disconnect = () => db.$disconnect();
-  await verifyDatabaseSession(); // MySQL: sessions must run READ COMMITTED in UTC (no-op for PostgreSQL)
+  await verifyDatabaseSession(); // sessions must run READ COMMITTED in UTC
   const { createAccountWithInvite } = await import("../src/server/services/staff");
 
   let email = arg("email");

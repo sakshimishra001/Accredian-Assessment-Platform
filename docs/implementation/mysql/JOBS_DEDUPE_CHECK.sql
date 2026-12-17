@@ -2,7 +2,7 @@
 -- jobs.dedupeKey on MySQL 8.4 (Task 3.3B): case-sensitive uniqueness, NULLs allowed.
 --
 -- Run ONLY against a disposable MySQL 8.4 database that the MySQL migrations
--- (prisma/mysql/migrations) have been applied to — never production. For example:
+-- (prisma/migrations) have been applied to — never production. For example:
 --   mysql --database=<scratch_db> < docs/implementation/mysql/JOBS_DEDUPE_CHECK.sql
 -- Everything runs in one transaction that is rolled back; no row is kept.
 --

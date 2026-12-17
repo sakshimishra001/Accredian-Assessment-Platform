@@ -1,12 +1,11 @@
 import { MYSQL_TEST_DATABASE } from "./test-database-guard";
-import { getTestDatabaseUrl, integrationDatabase } from "./test-database";
+import { getTestDatabaseUrl } from "./test-database";
 
-// Point the app's db client at the test database before any app module is imported. The MySQL run
-// (vitest.mysql.config.mts sets DB_PROVIDER=mysql) gets MYSQL_TEST_DATABASE_URL, the PostgreSQL run
-// TEST_DATABASE_URL — both checked by test-database-guard.ts.
+// Point the app's db client at the test database (MYSQL_TEST_DATABASE_URL, checked by
+// test-database-guard.ts) before any app module is imported.
 process.env.DATABASE_URL = getTestDatabaseUrl();
 // The database name the MySQL job tests (tests/integration-mysql/*.test.ts) expect to be connected to.
-if (integrationDatabase() === "mysql") process.env.MYSQL_TEST_DATABASE_NAME = MYSQL_TEST_DATABASE.database;
+process.env.MYSQL_TEST_DATABASE_NAME = MYSQL_TEST_DATABASE.database;
 // Files stay in memory and emails are captured, never sent.
 process.env.STORAGE_DRIVER = "memory";
 process.env.EMAIL_PROVIDER = "test";

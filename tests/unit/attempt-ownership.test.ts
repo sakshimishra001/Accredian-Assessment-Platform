@@ -79,7 +79,7 @@ const fakeDb = {
     },
   },
   auditLog: { createMany: async ({ data }: { data: Row[] }) => void audits.push(...data) },
-  // Transactions run one at a time, as the attempt row lock makes them in PostgreSQL.
+  // Transactions run one at a time, as the attempt row lock makes them in MySQL.
   $transaction: <T,>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
     const run = queue.then(() => fn(fakeDb));
     queue = run.catch(() => undefined);
@@ -88,7 +88,7 @@ const fakeDb = {
 };
 
 vi.mock("@/server/db", () => ({ db: fakeDb }));
-vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 // Option tokens (learners send tokens, never option ids): a fixed test-only key.
 vi.stubEnv("EXAM_OPTION_TOKEN_SECRET", "7e57".repeat(16));
 

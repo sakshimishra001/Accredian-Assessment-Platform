@@ -14,5 +14,4 @@ if (url.protocol !== "mysql:" || !ALLOWED.hosts.includes(url.hostname) || url.po
 }
 if (process.env.NODE_ENV === "production") throw new Error("Refusing to run integration tests with NODE_ENV=production.");
 
-process.env.DB_PROVIDER = "mysql";
 process.env.DATABASE_URL = raw;

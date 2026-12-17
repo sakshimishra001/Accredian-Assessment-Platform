@@ -1,13 +1,11 @@
 /**
- * Database provider selection, MySQL adapter settings, env validation, the startup session check and
- * the client factory (Task 2.7). NO DATABASE IS CONTACTED:
+ * MySQL adapter settings, env validation, the startup session check and the client factory (Task 2.7;
+ * MySQL only since Stage 2). NO DATABASE IS CONTACTED:
  * - the session check runs against a fake adapter factory (mocked);
- * - the factory tests construct real Prisma clients with real driver adapters — neither adapter
- *   connects until the first query, and none is made — so Prisma's own adapter/schema check runs for real.
- * Runs in both `test:unit` (PostgreSQL client) and `test:unit:mysql` (MySQL client).
+ * - the factory tests construct a real Prisma client with the real MariaDB driver adapter — it doesn't
+ *   connect until the first query, and none is made — so Prisma's own adapter/schema check runs for real.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DATABASE_PROVIDERS, parseDatabaseProvider } from "@/server/db-provider";
 import {
   DatabaseConfigError,
   MYSQL_POOL_DEFAULTS,
@@ -19,28 +17,13 @@ import {
   mysqlTlsSetting,
   parseMysqlTlsCa,
 } from "@/server/db-mysql-config";
-import { EXPECTED_MYSQL_SESSION, mysqlSessionProblems, verifyDatabaseSession, verifyMysqlSession } from "@/server/db-session-check";
+import { EXPECTED_MYSQL_SESSION, mysqlSessionProblems, verifyMysqlSession } from "@/server/db-session-check";
 import { parseEnv } from "@/server/env";
 
+/** A PostgreSQL URL: refused everywhere now (MySQL is the only database). */
 const PG_URL = "postgresql://unit:pg-secret@localhost:5432/unit_test";
 const MYSQL_URL = "mysql://app_user:my%40secret@db.internal:3307/assessment_test";
 const SECRET = /pg-secret|my@secret|my%40secret/;
-
-describe("DB_PROVIDER", () => {
-  it("defaults to postgresql (the current database)", () => {
-    expect(parseDatabaseProvider(undefined)).toBe("postgresql");
-    expect(parseDatabaseProvider("")).toBe("postgresql");
-    expect(parseDatabaseProvider("  ")).toBe("postgresql");
-  });
-  it("accepts exactly postgresql and mysql", () => {
-    expect(DATABASE_PROVIDERS).toEqual(["postgresql", "mysql"]);
-    expect(parseDatabaseProvider("mysql")).toBe("mysql");
-    expect(parseDatabaseProvider(" postgresql ")).toBe("postgresql");
-  });
-  it.each(["postgres", "MySQL", "mariadb", "sqlite"])("refuses %s with a clear message", (v) => {
-    expect(() => parseDatabaseProvider(v)).toThrow(/DB_PROVIDER: must be one of postgresql, mysql/);
-  });
-});
 
 describe("MySQL connection settings (mysql://)", () => {
   it("reads host, port, user, password and database (percent-decoded)", () => {
@@ -185,57 +168,55 @@ describe("environment validation", () => {
     return "";
   };
 
-  it("PostgreSQL (default): unchanged — a postgresql:// URL is required", () => {
-    expect(valid({ DATABASE_URL: PG_URL })).toMatchObject({ DB_PROVIDER: "postgresql", DATABASE_URL: PG_URL, DB_POOL_MAX: 5 });
-    expect(error({ DATABASE_URL: MYSQL_URL })).toContain("DATABASE_URL: DATABASE_URL must be a postgresql:// connection string");
+  it("a mysql:// DATABASE_URL is required", () => {
+    expect(valid({ DATABASE_URL: MYSQL_URL })).toMatchObject({ DATABASE_URL: MYSQL_URL, DB_POOL_MAX: 5 });
     expect(error({})).toMatch(/DATABASE_URL is required/);
+    expect(error({ DATABASE_URL: "mysql://u:p@h/db?ssl=1" })).toContain("query parameters aren't supported");
   });
 
-  it("MySQL: a mysql:// URL is required", () => {
-    expect(valid({ DB_PROVIDER: "mysql", DATABASE_URL: MYSQL_URL })).toMatchObject({ DB_PROVIDER: "mysql" });
-    expect(error({ DB_PROVIDER: "mysql", DATABASE_URL: PG_URL })).toContain("must be a mysql:// connection string when DB_PROVIDER is mysql");
-    expect(error({ DB_PROVIDER: "mysql", DATABASE_URL: "mysql://u:p@h/db?ssl=1" })).toContain("query parameters aren't supported");
+  it("a PostgreSQL URL is refused: MySQL 8.4 is the only supported database", () => {
+    expect(error({ DATABASE_URL: PG_URL })).toContain("DATABASE_URL: DATABASE_URL must be a mysql:// connection string (MySQL 8.4 is the only supported database)");
   });
 
-  it("refuses an unknown DB_PROVIDER", () => {
-    expect(error({ DB_PROVIDER: "oracle", DATABASE_URL: PG_URL })).toMatch(/DB_PROVIDER/);
+  it("DB_PROVIDER is no longer read: a leftover value changes nothing", () => {
+    const parsed = valid({ DB_PROVIDER: "postgresql", DATABASE_URL: MYSQL_URL });
+    expect(parsed).toMatchObject({ DATABASE_URL: MYSQL_URL });
+    expect(parsed).not.toHaveProperty("DB_PROVIDER");
   });
 
   it("DB_POOL_MAX: 1–50, default 5", () => {
-    expect(valid({ DATABASE_URL: PG_URL, DB_POOL_MAX: "10" }).DB_POOL_MAX).toBe(10);
-    expect(error({ DATABASE_URL: PG_URL, DB_POOL_MAX: "0" })).toMatch(/DB_POOL_MAX/);
-    expect(error({ DATABASE_URL: PG_URL, DB_POOL_MAX: "51" })).toMatch(/DB_POOL_MAX/);
+    expect(valid({ DATABASE_URL: MYSQL_URL, DB_POOL_MAX: "10" }).DB_POOL_MAX).toBe(10);
+    expect(error({ DATABASE_URL: MYSQL_URL, DB_POOL_MAX: "0" })).toMatch(/DB_POOL_MAX/);
+    expect(error({ DATABASE_URL: MYSQL_URL, DB_POOL_MAX: "51" })).toMatch(/DB_POOL_MAX/);
   });
 
   it("the Cloud SQL connector setting is reserved: refused until it is implemented", () => {
-    expect(error({ DB_PROVIDER: "mysql", DATABASE_URL: MYSQL_URL, CLOUD_SQL_INSTANCE_CONNECTION_NAME: "proj:asia-south1:db" })).toContain(
+    expect(error({ DATABASE_URL: MYSQL_URL, CLOUD_SQL_INSTANCE_CONNECTION_NAME: "proj:asia-south1:db" })).toContain(
       "CLOUD_SQL_INSTANCE_CONNECTION_NAME: the Cloud SQL connector (IAM authentication) isn't implemented yet",
     );
   });
 
-  it("MYSQL_TLS: off by default; verify accepted for MySQL, with or without a CA", () => {
-    expect(valid({ DB_PROVIDER: "mysql", DATABASE_URL: MYSQL_URL })).toMatchObject({ MYSQL_TLS: "off" });
-    expect(valid({ DATABASE_URL: PG_URL })).toMatchObject({ MYSQL_TLS: "off" });
-    expect(valid({ DB_PROVIDER: "mysql", DATABASE_URL: MYSQL_URL, MYSQL_TLS: "verify" })).toMatchObject({ MYSQL_TLS: "verify" });
-    expect(valid({ DB_PROVIDER: "mysql", DATABASE_URL: MYSQL_URL, MYSQL_TLS: "verify", MYSQL_TLS_CA: FAKE_CA })).toMatchObject({ MYSQL_TLS: "verify" });
-    expect(valid({ DB_PROVIDER: "mysql", DATABASE_URL: MYSQL_URL, MYSQL_TLS_CA: "" })).toMatchObject({ MYSQL_TLS: "off" });
+  it("MYSQL_TLS: off by default; verify accepted, with or without a CA", () => {
+    expect(valid({ DATABASE_URL: MYSQL_URL })).toMatchObject({ MYSQL_TLS: "off" });
+    expect(valid({ DATABASE_URL: MYSQL_URL, MYSQL_TLS: "verify" })).toMatchObject({ MYSQL_TLS: "verify" });
+    expect(valid({ DATABASE_URL: MYSQL_URL, MYSQL_TLS: "verify", MYSQL_TLS_CA: FAKE_CA })).toMatchObject({ MYSQL_TLS: "verify" });
+    expect(valid({ DATABASE_URL: MYSQL_URL, MYSQL_TLS_CA: "" })).toMatchObject({ MYSQL_TLS: "off" });
   });
 
   it("MYSQL_TLS: refused where it would silently do nothing, or with an unknown value", () => {
-    expect(error({ DB_PROVIDER: "mysql", DATABASE_URL: MYSQL_URL, MYSQL_TLS: "required" })).toContain('MYSQL_TLS must be "off" or "verify"');
-    expect(error({ DB_PROVIDER: "mysql", DATABASE_URL: MYSQL_URL, MYSQL_TLS: "skip-verify" })).toContain('MYSQL_TLS must be "off" or "verify"');
-    expect(error({ DATABASE_URL: PG_URL, MYSQL_TLS: "verify" })).toContain("MYSQL_TLS: applies only when DB_PROVIDER is mysql");
-    expect(error({ DB_PROVIDER: "mysql", DATABASE_URL: MYSQL_URL, MYSQL_TLS_CA: FAKE_CA })).toContain("MYSQL_TLS_CA: is used only with MYSQL_TLS=verify");
+    expect(error({ DATABASE_URL: MYSQL_URL, MYSQL_TLS: "required" })).toContain('MYSQL_TLS must be "off" or "verify"');
+    expect(error({ DATABASE_URL: MYSQL_URL, MYSQL_TLS: "skip-verify" })).toContain('MYSQL_TLS must be "off" or "verify"');
+    expect(error({ DATABASE_URL: MYSQL_URL, MYSQL_TLS_CA: FAKE_CA })).toContain("MYSQL_TLS_CA: is used only with MYSQL_TLS=verify");
   });
 
   it("MYSQL_TLS_CA: must be a PEM certificate; the value is never echoed", () => {
-    const msg = error({ DB_PROVIDER: "mysql", DATABASE_URL: MYSQL_URL, MYSQL_TLS: "verify", MYSQL_TLS_CA: "my@secret-not-a-cert" });
+    const msg = error({ DATABASE_URL: MYSQL_URL, MYSQL_TLS: "verify", MYSQL_TLS_CA: "my@secret-not-a-cert" });
     expect(msg).toContain("MYSQL_TLS_CA must be a PEM certificate");
     expect(msg).not.toMatch(SECRET);
   });
 
   it("never echoes a connection string or password", () => {
-    for (const msg of [error({ DATABASE_URL: MYSQL_URL }), error({ DB_PROVIDER: "mysql", DATABASE_URL: PG_URL }), error({ DB_PROVIDER: "mysql", DATABASE_URL: "mysql://u:my%40secret@h/db?x=1" })]) {
+    for (const msg of [error({ DATABASE_URL: PG_URL }), error({ DATABASE_URL: "mysql://u:my%40secret@h/db?x=1" }), error({ DATABASE_URL: "mysql://u:my%40secret@h" })]) {
       expect(msg).not.toBe("");
       expect(msg).not.toMatch(SECRET);
     }
@@ -298,21 +279,15 @@ describe("MySQL startup session check (mocked adapter)", () => {
     await expect(verifyMysqlSession(factory)).rejects.toThrow("connection lost");
     expect(calls.disposed).toBe(1);
   });
-
-  it("PostgreSQL: skipped — nothing is opened, startup unchanged", async () => {
-    await expect(verifyDatabaseSession({ NODE_ENV: "test", DATABASE_URL: PG_URL })).resolves.toBe("skipped");
-  });
 });
 
 // ---------------------------------------------------------------------------------------------
 // Client factory (db.ts): real Prisma client construction, no connection.
 // ---------------------------------------------------------------------------------------------
 
-const clientUnderTest = process.env.PRISMA_CLIENT_UNDER_TEST === "mysql" ? "mysql" : "postgresql";
-const captured = vi.hoisted(() => ({ mariadbConfigs: [] as unknown[], pgConfigs: [] as unknown[], loaded: new Set<string>() }));
+const captured = vi.hoisted(() => ({ mariadbConfigs: [] as unknown[] }));
 
 vi.mock("@prisma/adapter-mariadb", async (importOriginal) => {
-  captured.loaded.add("@prisma/adapter-mariadb");
   const actual = await importOriginal<typeof import("@prisma/adapter-mariadb")>();
   /** The real adapter, recording the configuration it is given. */
   class RecordingPrismaMariaDb extends actual.PrismaMariaDb {
@@ -324,33 +299,19 @@ vi.mock("@prisma/adapter-mariadb", async (importOriginal) => {
   return { ...actual, PrismaMariaDb: RecordingPrismaMariaDb };
 });
 
-vi.mock("@prisma/adapter-pg", async (importOriginal) => {
-  captured.loaded.add("@prisma/adapter-pg");
-  const actual = await importOriginal<typeof import("@prisma/adapter-pg")>();
-  class RecordingPrismaPg extends actual.PrismaPg {
-    constructor(...args: ConstructorParameters<typeof actual.PrismaPg>) {
-      super(...args);
-      captured.pgConfigs.push(args[0]);
-    }
-  }
-  return { ...actual, PrismaPg: RecordingPrismaPg };
-});
-
 async function loadDb(env: Record<string, string | undefined>) {
   vi.resetModules();
   delete (globalThis as { prisma?: unknown }).prisma;
   vi.unstubAllEnvs();
   // The test runner's own environment must not leak in (e.g. a DATABASE_URL from .env).
   vi.stubEnv("DATABASE_URL", undefined as unknown as string);
-  vi.stubEnv("DB_PROVIDER", undefined as unknown as string);
   for (const [k, v] of Object.entries(env)) if (v !== undefined) vi.stubEnv(k, v);
   return import("@/server/db");
 }
 
-describe(`client factory (built for ${clientUnderTest})`, () => {
+describe("client factory", () => {
   beforeEach(() => {
     captured.mariadbConfigs.length = 0;
-    captured.pgConfigs.length = 0;
   });
   afterEach(() => {
     delete (globalThis as { prisma?: unknown }).prisma;
@@ -358,63 +319,35 @@ describe(`client factory (built for ${clientUnderTest})`, () => {
     vi.resetModules();
   });
 
-  const matching = clientUnderTest === "mysql" ? { DB_PROVIDER: "mysql", DATABASE_URL: MYSQL_URL } : { DATABASE_URL: PG_URL };
-  const mismatched = clientUnderTest === "mysql" ? { DB_PROVIDER: "postgresql", DATABASE_URL: PG_URL } : { DB_PROVIDER: "mysql", DATABASE_URL: MYSQL_URL };
-
-  it("the build's driver module is the one for its client (`@/server/db-driver` → builtFor)", async () => {
-    vi.resetModules();
-    const driver = await import("@/server/db-driver");
-    expect(driver.builtFor).toBe(clientUnderTest);
-  });
-
-  it("DB_PROVIDER matching the build: the client is created with this build's driver only", async () => {
-    const mod = await loadDb(matching);
-    expect(mod.databaseProvider).toBe(clientUnderTest);
+  it("the client is created with the MariaDB driver adapter", async () => {
+    const mod = await loadDb({ DATABASE_URL: MYSQL_URL });
     expect(typeof mod.db.$transaction).toBe("function");
-    expect(clientUnderTest === "mysql" ? captured.mariadbConfigs : captured.pgConfigs).toHaveLength(1);
-    expect(clientUnderTest === "mysql" ? captured.pgConfigs : captured.mariadbConfigs).toEqual([]);
+    expect(captured.mariadbConfigs).toHaveLength(1);
   });
 
-  // (This file imports the MariaDB adapter itself for the session-check tests, so "never loaded" is
-  // only observable for pg, in the MySQL run. Bundles are checked by build:scripts and the build.)
-  it.runIf(clientUnderTest === "mysql")("MySQL: nothing in the client factory loads pg or @prisma/adapter-pg", async () => {
-    await loadDb(matching);
-    await loadDb(mismatched).catch(() => {});
-    expect(captured.loaded).not.toContain("@prisma/adapter-pg");
-  });
-
-  it("DB_PROVIDER for the other database: refused at startup with a build hint, before any driver is created", async () => {
-    const err = await loadDb(mismatched).catch((e) => e);
+  it("a PostgreSQL DATABASE_URL: refused when the client is created, before any driver is created", async () => {
+    const err = await loadDb({ DATABASE_URL: PG_URL }).catch((e) => e);
     expect(err).toBeInstanceOf(Error);
-    expect(err.message).toContain(`DB_PROVIDER="${mismatched.DB_PROVIDER}", but this build of the application is for ${clientUnderTest}`);
-    expect(err.message).toMatch(/db:generate:mysql/);
+    expect(err.message).toContain("must be a mysql:// connection string");
     expect(err.message).not.toMatch(SECRET);
     expect(captured.mariadbConfigs).toEqual([]);
-    expect(captured.pgConfigs).toEqual([]);
   });
 
-  it.runIf(clientUnderTest === "mysql")("MySQL: the MariaDB adapter is given exactly the documented pool configuration (DB_POOL_MAX applied)", async () => {
-    await loadDb({ DB_PROVIDER: "mysql", DATABASE_URL: MYSQL_URL, DB_POOL_MAX: "10" });
+  it("the MariaDB adapter is given exactly the documented pool configuration (DB_POOL_MAX applied)", async () => {
+    await loadDb({ DATABASE_URL: MYSQL_URL, DB_POOL_MAX: "10" });
     expect(captured.mariadbConfigs).toEqual([mysqlPoolConfig(mysqlConnectionFromUrl(MYSQL_URL), { poolMax: 10 })]);
     expect(captured.mariadbConfigs[0]).not.toHaveProperty("ssl");
   });
 
-  it.runIf(clientUnderTest === "mysql")("MySQL: MYSQL_TLS=verify (with a CA) reaches the MariaDB adapter, the certificate check on", async () => {
-    await loadDb({ DB_PROVIDER: "mysql", DATABASE_URL: MYSQL_URL, MYSQL_TLS: "verify", MYSQL_TLS_CA: FAKE_CA.replace(/\n/g, "\\n") });
+  it("MYSQL_TLS=verify (with a CA) reaches the MariaDB adapter, the certificate check on", async () => {
+    await loadDb({ DATABASE_URL: MYSQL_URL, MYSQL_TLS: "verify", MYSQL_TLS_CA: FAKE_CA.replace(/\n/g, "\\n") });
     expect(captured.mariadbConfigs).toEqual([mysqlPoolConfig(mysqlConnectionFromUrl(MYSQL_URL), { tls: { mode: "verify", ca: `${FAKE_CA}\n` } })]);
     expect((captured.mariadbConfigs[0] as { ssl: { rejectUnauthorized: boolean } }).ssl.rejectUnauthorized).toBe(true);
-  });
-
-  it.runIf(clientUnderTest === "postgresql")("PostgreSQL: the pg adapter gets DATABASE_URL; no MariaDB adapter is created", async () => {
-    await loadDb({ DATABASE_URL: PG_URL });
-    expect(captured.pgConfigs).toEqual([{ connectionString: PG_URL }]);
-    expect(captured.mariadbConfigs).toEqual([]);
   });
 
   it("during `next build`: no database configuration needed, no client or driver created; any use fails clearly", async () => {
     const mod = await loadDb({ NEXT_PHASE: "phase-production-build", NODE_ENV: "production" });
     expect(captured.mariadbConfigs).toEqual([]);
-    expect(captured.pgConfigs).toEqual([]);
     expect(() => mod.db.user).toThrow(/database is not available while `next build` runs \(accessed db\.user\)/);
     expect(() => mod.db.$transaction).toThrow(/not available while `next build`/);
     expect((globalThis as { prisma?: unknown }).prisma).toBeUndefined();
@@ -423,7 +356,7 @@ describe(`client factory (built for ${clientUnderTest})`, () => {
   });
 
   it("outside `next build` the database configuration is still validated when the client is created", async () => {
-    const err = await loadDb(clientUnderTest === "mysql" ? { DB_PROVIDER: "mysql" } : {}).catch((e) => e);
+    const err = await loadDb({}).catch((e) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err.message).toMatch(/DATABASE_URL/);
   });

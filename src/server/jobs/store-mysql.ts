@@ -29,7 +29,6 @@ const owned = (lease: JobLease) =>
 
 export function createMysqlJobStore(client: DbClient): JobStore {
   return {
-    provider: "mysql",
 
     async claimDue({ leaseOwner, types, limit, leaseMs }) {
       if (types.length === 0) return [];

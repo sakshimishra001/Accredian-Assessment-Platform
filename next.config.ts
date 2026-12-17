@@ -1,5 +1,4 @@
 import type { NextConfig } from "next";
-import { absoluteDatabaseTargetAliases, databaseTarget, databaseTargetAliases, databaseTargetBuildTsconfig } from "./config/database-target.cjs";
 
 /*
  * Security headers for every response. The Content-Security-Policy for pages is set per request
@@ -25,27 +24,12 @@ const common = [
   ...(isProduction ? [{ key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" }] : []),
 ];
 
-/*
- * The database this build is for (DB_PROVIDER at build time; unset = PostgreSQL). It selects the
- * generated Prisma client and the driver adapter — see config/database-target.cjs. The server must run
- * with the same DB_PROVIDER (src/server/db.ts refuses otherwise).
- */
-const target = databaseTarget();
-const turbopackAliases = Object.fromEntries(Object.entries(databaseTargetAliases(target)).map(([specifier, file]) => [specifier, `./${file}`]));
-const webpackAliases = Object.fromEntries(Object.entries(absoluteDatabaseTargetAliases(target, process.cwd())).map(([specifier, file]) => [`${specifier}$`, file]));
-
 const nextConfig: NextConfig = {
   // Container images (Dockerfile) set BUILD_STANDALONE=true: a self-contained server.js with only the
   // traced runtime files. Other builds are unchanged.
   ...(process.env.BUILD_STANDALONE === "true" ? { output: "standalone" as const } : {}),
-  // Type-check against the same generated client the bundle uses.
-  typescript: { tsconfigPath: databaseTargetBuildTsconfig(target) },
-  turbopack: { resolveAlias: turbopackAliases },
-  webpack(config) {
-    config.resolve ??= {};
-    config.resolve.alias = { ...webpackAliases, ...(config.resolve.alias ?? {}) };
-    return config;
-  },
+  // tsconfig.json without test and load-test tooling (tsconfig.build.json); `npm run typecheck` checks everything.
+  typescript: { tsconfigPath: "tsconfig.build.json" },
   // The dev-mode badge overlaps the sidebar profile during prototype demos.
   devIndicators: false,
   poweredByHeader: false,

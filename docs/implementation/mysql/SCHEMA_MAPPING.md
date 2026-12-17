@@ -1,28 +1,27 @@
 # MySQL 8.4 schema mapping (Task 2.1)
 
-Status: **foundation only.** The MySQL schema and its baseline migration exist, are validated
-offline and are guarded by a parity test. The application doesn't use them yet:
-- A separate MySQL Prisma client is generated from the schema for type-checking and unit tests
-  (Task 2.6, see [CLIENT_TOOLING.md](CLIENT_TOOLING.md)). The running app still uses the
-  PostgreSQL client.
-- No database has been created from them.
+Status (2026-12-17): **MySQL 8.4 is the application's only database.** `prisma/schema.prisma` and
+`prisma/migrations` are canonical (Stage 1); the former PostgreSQL schema and its 27 migrations were
+removed in Stage 2, and the old demo data is discarded (no data migration). See
+[CLIENT_TOOLING.md](CLIENT_TOOLING.md).
 
-The application still runs on PostgreSQL through `prisma/schema.prisma`. **MySQL compatibility is
-not verified against a real MySQL 8.4 server yet** (see [Still to verify](#still-to-verify-on-a-real-mysql-84-server)).
+This document records how the schema was mapped from the former PostgreSQL schema; the "PostgreSQL"
+columns below explain where each MySQL choice came from. Items under
+[Still to verify](#still-to-verify-on-a-real-mysql-84-server) predate the MySQL integration suites.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `prisma/mysql/schema.prisma` | MySQL schema: the PostgreSQL schema with the mappings below |
-| `prisma/mysql/prisma.config.ts` | Prisma CLI config for it. It reads only `MYSQL_DIRECT_URL` |
-| `prisma/mysql/migrations/migration_lock.toml` | `provider = "mysql"`. A history separate from `prisma/migrations` (27 PostgreSQL migrations) |
-| `prisma/mysql/migrations/20261130112815_baseline/migration.sql` | Baseline: 29 tables, their indexes, 62 foreign keys |
-| `prisma/mysql/migrations/20261207090000_jobs/migration.sql` | Task 3.3: the `jobs` table and its 3 indexes (no foreign keys). Matches `prisma/migrations/20261207090000_jobs` on PostgreSQL. See [Jobs table](#jobs-table-task-33) |
-| `tests/unit/mysql-schema-parity.test.ts` | Parity, mapping, collation and migration-drift checks (15 tests) |
-| `tests/unit/job-dedupe-key.test.ts` | Offline DDL checks for the case-sensitive `jobs.dedupeKey` on both databases (6 tests) |
+| `prisma/schema.prisma` | MySQL schema (the application's only schema): the former PostgreSQL schema with the mappings below |
+| `prisma.config.ts` | Prisma CLI config for it. It reads only `MYSQL_DIRECT_URL` |
+| `prisma/migrations/migration_lock.toml` | `provider = "mysql"`. A new history, separate from the former PostgreSQL one (removed in Stage 2) |
+| `prisma/migrations/20261130112815_baseline/migration.sql` | Baseline: 29 tables, their indexes, 62 foreign keys |
+| `prisma/migrations/20261207090000_jobs/migration.sql` | Task 3.3: the `jobs` table and its 3 indexes (no foreign keys). See [Jobs table](#jobs-table-task-33) |
+| `tests/unit/mysql-schema-parity.test.ts` | Type-mapping, column-size, index-limit, collation and migration-drift checks (the PostgreSQL parity checks were removed with that schema) |
+| `tests/unit/job-dedupe-key.test.ts` | Offline DDL checks for the case-sensitive `jobs.dedupeKey` |
 | `docs/implementation/mysql/JOBS_DEDUPE_CHECK.sql` | Behaviour check for `jobs.dedupeKey` on a disposable MySQL 8.4 database (rolled back) |
-| `docs/implementation/mysql/DATA_AUDIT.sql` | Read-only PostgreSQL queries that find data which wouldn't fit |
+| `docs/implementation/mysql/DATA_AUDIT.sql` | Historical: read-only PostgreSQL queries that found data which wouldn't fit. Not needed now that no data is migrated |
 
 ## Global decisions
 
@@ -250,9 +249,9 @@ it: a second `@db` attribute is rejected (`Attribute "@db" can only be defined o
   never pull over this schema.
 
 **Behaviour tests:**
-- **PostgreSQL:** `tests/integration/job-dedupe.test.ts`, run with `npm run test:integration`.
-- **MySQL 8.4:** `JOBS_DEDUPE_CHECK.sql` (this folder), run against a disposable database the MySQL
-  migrations were applied to. No MySQL test database exists yet (Task 2.8).
+- `tests/integration/job-dedupe.test.ts`, run with `npm run test:integration` (MySQL `assessment_test`).
+- `JOBS_DEDUPE_CHECK.sql` (this folder), run against a disposable database the MySQL migrations
+  were applied to.
 
 ## Time zone (UTC)
 
@@ -283,22 +282,23 @@ isn't.
 ## Commands (all offline; none connects to a database)
 
 ```sh
-npx prisma validate --config prisma/mysql/prisma.config.ts
-npx prisma format   --config prisma/mysql/prisma.config.ts
-npx prisma migrate diff --config prisma/mysql/prisma.config.ts --from-empty --to-schema prisma/mysql/schema.prisma --script
+npx prisma validate
+npx prisma format
+npx prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script
 npx vitest run --project unit tests/unit/mysql-schema-parity.test.ts
 ```
 
-**When `prisma/schema.prisma` changes:**
-1. Make the same change in `prisma/mysql/schema.prisma`. The parity test names anything missing.
+**When the schema changes** (`prisma/schema.prisma`):
+1. Change the schema, following the mapping rules in this document.
 2. Add a MySQL migration and rewrite its table collation.
-3. Update the mapping table in the test if a new `String` field needs a size other than `VARCHAR(191)`.
+3. Update the mapping table in `tests/unit/mysql-schema-parity.test.ts` if a new `String` field needs
+   a size other than `VARCHAR(191)`.
 4. Update this document.
-5. Regenerate the length checks in `DATA_AUDIT.sql`.
 
-`prisma generate` with this config is safe: `npm run db:generate:mysql` writes only
-`src/generated/prisma-mysql`. Don't run `migrate dev`, `migrate deploy` or `db push` with it until
-the MySQL database tasks.
+`npm run db:generate` writes only `src/generated/prisma`. `npm run db:migrate` (`migrate dev`) needs
+a local development MySQL database and produces a migration whose collation must then be rewritten
+(step 2); `db push` is never used. Migrations reach a real database only through `npm run db:deploy`
+or the `migrate` image (`MYSQL_DIRECT_URL`).
 
 ## Needs manual review
 
@@ -319,7 +319,7 @@ the MySQL database tasks.
    yet. Add one when a writer appears.
 5. **`AuditLog.action` / `entityType` / `entityId` (`VARCHAR(191)`).** These are set by application
    code as short identifiers, not user input. Confirm with the data audit.
-6. **Data audit not run.** `DATA_AUDIT.sql` must run on a copy of PostgreSQL before any data transfer.
+6. **Data audit: not needed.** The old demo data is discarded and no PostgreSQL data is transferred (decision of 2026-12-17).
 
 ## Still to verify on a real MySQL 8.4 server
 

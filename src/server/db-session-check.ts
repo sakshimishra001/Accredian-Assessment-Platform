@@ -7,7 +7,7 @@ import { parseEnv } from "./env";
  * MySQL startup check: the session settings the app relies on are really in effect. It opens one
  * connection with the same settings as the app's pool (db-mysql-config.ts), reads the session values
  * and fails if they differ — e.g. a driver that ignored the settings or a proxy that resets them.
- * PostgreSQL has no such check (its behaviour is unchanged). Needs no Prisma client and doesn't import
+ * Needs no Prisma client and doesn't import
  * `server-only`, so the instrumentation hook and the worker can both run it.
  */
 
@@ -44,10 +44,9 @@ export async function verifyMysqlSession(factory: SqlDriverAdapterFactory): Prom
   }
 }
 
-/** The check for the configured environment: a no-op unless DB_PROVIDER is mysql. */
-export async function verifyDatabaseSession(source: Record<string, string | undefined> = process.env): Promise<"checked" | "skipped"> {
+/** The check for the configured environment (one short-lived connection to DATABASE_URL). */
+export async function verifyDatabaseSession(source: Record<string, string | undefined> = process.env): Promise<"checked"> {
   const env = parseEnv(source);
-  if (env.DB_PROVIDER !== "mysql") return "skipped";
   const config = mysqlPoolConfig(mysqlConnectionFromUrl(env.DATABASE_URL), { poolMax: 1, tls: mysqlTlsSetting(env.MYSQL_TLS, env.MYSQL_TLS_CA) });
   await verifyMysqlSession(new PrismaMariaDb(config));
   return "checked";

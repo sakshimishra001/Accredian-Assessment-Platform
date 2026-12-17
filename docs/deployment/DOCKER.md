@@ -2,7 +2,7 @@
 
 This package builds the Accredian Assessment Platform into container images. Running them needs configuration only, not code changes.
 
-**Database target:** MySQL 8.4 is the intended production database, and these images are built and validated for it. PostgreSQL support remains in the code (`DB_PROVIDER=postgresql` builds and the PostgreSQL unit-test configuration), but no PostgreSQL image is part of this package or its validation.
+**Database target:** MySQL 8.4 is the only supported database; these images are built for it. PostgreSQL support was removed on 2026-12-17 (Stage 2), together with the former `DB_PROVIDER` build switch.
 
 **Status:** this guide is for engineering review. It is not evidence that the platform is ready for production; staging deployment, load testing and the items in [Open decisions](#what-still-needs-devops-or-vendor-decisions) are still pending.
 
@@ -30,7 +30,7 @@ One `Dockerfile`, three build targets. Every image runs as the unprivileged `nod
 
 What the images contain:
 - **`web` and `worker`:** only runtime files, plus the MySQL driver for a MySQL build. No dev dependencies, tests, sources, `.env` files or credentials.
-- **`worker`:** only the packages the compiled scripts load (listed by `build:scripts` in `dist/scripts/runtime-dependencies.json`), cut down from the locked tree by `scripts/prune-runtime-deps.mjs`. The build fails if the Prisma CLI, TypeScript, test tools or (MySQL) the PostgreSQL driver remain.
+- **`worker`:** only the packages the compiled scripts load (listed by `build:scripts` in `dist/scripts/runtime-dependencies.json`), cut down from the locked tree by `scripts/prune-runtime-deps.mjs`. The build fails if the Prisma CLI, TypeScript, test tools or a PostgreSQL driver is present.
 - **`migrate`:** the Prisma CLI and its own dependencies only, plus the MySQL schema and migrations. Its entry point `scripts/db-migrate.mjs` allows only `deploy` (default) and `status`, never `migrate dev`, `reset`, `db push` or seeding. Run it as a one-off job, never as a service.
 
 None of the images runs migrations or seeds data when it starts.
@@ -40,18 +40,25 @@ None of the images runs migrations or seeds data when it starts.
 Build from the repository root. No secret is needed or accepted at build time: the build creates no database connection.
 
 ```sh
-docker build --target web     --build-arg DB_PROVIDER=mysql -t accredian-assessment-web:<version> .
-docker build --target worker  --build-arg DB_PROVIDER=mysql -t accredian-assessment-worker:<version> .
-docker build --target migrate                               -t accredian-assessment-migrate:<version> .
+docker build --target web     -t accredian-assessment-web:<version> .
+docker build --target worker  -t accredian-assessment-worker:<version> .
+docker build --target migrate -t accredian-assessment-migrate:<version> .
 ```
 
-- **`DB_PROVIDER`:** `mysql` is the default. It selects the generated database client and driver for the whole build, both the web app and the compiled scripts. A `postgresql` value exists for the PostgreSQL compatibility path; it isn't covered by this guide, and the `migrate` image handles MySQL only.
-- **Mismatch check:** a container started with a different `DB_PROVIDER` refuses to start.
+- **Database client:** every image uses the Prisma client generated from `prisma/schema.prisma` (MySQL) with the MariaDB driver adapter. There is no build argument for the database.
 - **Reproducible inputs:**
   - The Node base image is pinned by digest (Node 24 LTS, Debian bookworm).
   - Dependencies are installed with `npm ci` from `package-lock.json`.
   - npm is pinned to 11.6.2, the version that wrote the lockfile. Newer npm (11.21) rejects this lockfile. Re-lock with a newer npm and update `NPM_VERSION` in the `Dockerfile` together.
 - **Platform:** build for the platform you run on (e.g. `--platform linux/amd64` for Cloud Run).
+- **Cloud Build:** `cloudbuild.yaml` builds all three targets for `linux/amd64` and pushes them to Artifact Registry as `<location>-docker.pkg.dev/<project>/<repository>/accredian-assessment-{web,worker,migrate}:<tag>`. The project is the build's own; the location, repository and tag must be given (the build refuses to start without them):
+
+  ```sh
+  gcloud builds submit --config cloudbuild.yaml \
+    --substitutions=_AR_LOCATION=<region>,_AR_REPOSITORY=<repository>,_IMAGE_TAG=<tag> .
+  ```
+
+  `.gcloudignore` keeps environment files, credentials and local build output out of the upload. Deploy the images by the digests the build reports.
 
 ## Runtime environment
 
@@ -60,7 +67,6 @@ Give the `web` and `worker` containers the **same** environment. Both validate i
 | Variable | Required | Value / notes |
 |---|---|---|
 | `NODE_ENV` | set by the image | `production`. Production rules apply. |
-| `DB_PROVIDER` | set by the image | `mysql`. Must match the build. |
 | `DATABASE_URL` | **yes** | `mysql://USER:PASSWORD@HOST:3306/DATABASE`. Percent-encode special characters in the password. The database name must not contain `test`. **No query parameters**: the app refuses them, so TLS options can't be set in the URL (see [MySQL server and connection](#mysql-server-and-connection)). |
 | `DB_POOL_MAX` | no (5) | Connections per container. Size it so (web instances + worker instances) × `DB_POOL_MAX` stays below the server's `max_connections`. |
 | `APP_URL` | **yes** | Public `https://` address, e.g. `https://assessments.example.org`. Used in links and for request-origin checks. |
@@ -84,7 +90,7 @@ Refused in production (the container exits 1 if set): `GCS_API_ENDPOINT`, `STORA
 
 Pass secrets through your platform's secret store (Secret Manager, `--env-file` kept outside the repository, Kubernetes secrets). Never use build arguments or the image.
 
-The `migrate` image reads only `MYSQL_DIRECT_URL`: the same form as `DATABASE_URL`, for a user allowed to change the schema. It ignores `DATABASE_URL`, refuses a `DB_PROVIDER` other than `mysql`, and exits 1 with a one-line reason if the URL is missing or not `mysql://`. `status` also exits 1 while migrations are pending (Prisma's behaviour).
+The `migrate` image reads only `MYSQL_DIRECT_URL`: the same form as `DATABASE_URL`, for a user allowed to change the schema. It ignores `DATABASE_URL` and exits 1 with a one-line reason if the URL is missing or not `mysql://`. `status` also exits 1 while migrations are pending (Prisma's behaviour).
 
 ## Release order
 

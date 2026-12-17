@@ -45,7 +45,7 @@ Import Questions
 - TypeScript
 - Tailwind CSS
 - shadcn/ui
-- PostgreSQL
+- MySQL 8.4 (the only supported database)
 - Prisma 7
 - Supabase Storage
 - Vitest
@@ -53,8 +53,8 @@ Import Questions
 
 ## Setup
 
-npm install
-cp .env.example .env
+npm install                 # also generates the MySQL Prisma client
+cp .env.example .env        # then set DATABASE_URL and MYSQL_DIRECT_URL to a local MySQL 8.4 database
 npm run db:deploy
 npm run db:seed
 npm run dev

@@ -30,7 +30,7 @@ which means fewer deadlocks. **These paths must not run on MySQL under REPEATABL
 
 ## Central configuration (implemented in Task 2.7)
 
-All of the following applies only to MySQL. PostgreSQL's configuration is not changed.
+MySQL 8.4 is the only database (PostgreSQL support was removed in Stage 2, 2026-12-17).
 
 1. **Primary: the adapter's session settings** (`src/server/db-mysql-config.ts`, used by the factory
    in `db.ts`), so they apply to every pooled connection whatever the server default is. The option
@@ -87,13 +87,12 @@ All of the following applies only to MySQL. PostgreSQL's configuration is not ch
    (`binlog_format=ROW`). PITR uses the binary logs.
 
 3. **Startup check** (`src/server/db-session-check.ts`):
-   - **When:** only when `DB_PROVIDER=mysql`, from the Next.js instrumentation hook
+   - **When:** at every server start, from the Next.js instrumentation hook
      (`src/instrumentation.ts` → `instrumentation-db.ts`) and at the start of the outbox worker.
    - **How:** it opens one connection with the same settings, reads
      `@@session.transaction_isolation` and `@@session.time_zone`, and stops the process unless they
      are `READ-COMMITTED` and `+00:00`. The connection is always closed.
    - **Messages** name settings and values only, never credentials or the connection string.
-   - **PostgreSQL startup is unchanged** (no check).
 
 4. **Not chosen as the primary mechanism:** a per-transaction isolation option such as
    `$transaction(fn, { isolationLevel })` or the client's `transactionOptions`. It covers only
@@ -114,19 +113,15 @@ All of the following applies only to MySQL. PostgreSQL's configuration is not ch
 
 | Failure | How it arrives | Treated as |
 |---|---|---|
-| Deadlock / write conflict | Prisma `P2034` (MySQL 1213; PostgreSQL 40001, 40P01) | Transient: `WRITE_CONFLICT_OR_DEADLOCK` |
+| Deadlock / write conflict | Prisma `P2034` (MySQL 1213) | Transient: `WRITE_CONFLICT_OR_DEADLOCK` |
 | MySQL lock wait timeout | Prisma `P2039`, `meta.driverAdapterError.cause = { kind: "mysql", code: 1205 }` | Transient: `LOCK_WAIT_TIMEOUT` |
 | Everything else: validation, authorization, business conflicts, `P2002` unique, `P2003` foreign key, `P2028` transaction timeout, other database errors | — | Permanent, never retried |
 
 ### Policy
 
-| Database | Attempts | Retries | Backoff |
-|---|---|---|---|
-| PostgreSQL | 1 | none | — |
-| MySQL | up to 3 | deadlock / write conflict only | full jitter, random in [0, min(200, 20·2ⁿ⁻¹)) ms |
+`TRANSACTION_RETRY_POLICY`: up to 3 attempts, retrying deadlocks / write conflicts only, with full
+jitter backoff, random in [0, min(200, 20·2ⁿ⁻¹)) ms.
 
-- **PostgreSQL gets no retries, so its behaviour is exactly as before.** Enabling them there is a
-  separate decision: it would mean changing `TRANSACTION_RETRY_POLICIES.postgresql`.
 - **Lock wait timeouts are classified but not retried.** The request has already waited
   `innodb_lock_wait_timeout`, and a second wait would outlast any request budget. The error surfaces,
   and the exam client's own retries (autosave) take over. A long lock wait points at a blocking

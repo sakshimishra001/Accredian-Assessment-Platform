@@ -37,30 +37,23 @@ function makeTx(t: Tables) {
   };
   return {
     /**
-     * The bulk UPDATE, applied with the same WHERE rules. PostgreSQL: UPDATE "users" … FROM (VALUES
-     * (id, hash, had_password), …). MySQL: UPDATE `users` … JOIN (SELECT ?, ?, ? UNION ALL …), with
-     * had_password bound as 1/0. Either way the rows arrive as (id, hash, had_password) triples.
+     * The bulk UPDATE, applied with the same WHERE rules: UPDATE `users` … JOIN (SELECT ?, ?, ? UNION
+     * ALL …), with had_password bound as 1/0. The rows arrive as (id, hash, had_password) triples.
      */
     $executeRaw: async (strings: TemplateStringsArray, ...args: { values: unknown[] }[]) => {
       op("$executeRaw");
       beforeUpdate?.(t);
       const sql = strings.join("?");
-      if (dialect === "postgresql") {
-        expect(sql).toContain(`UPDATE "users"`);
-        expect(sql).toContain(`u."role" = 'LEARNER'`);
-        expect(sql).toContain(`(v.had_password OR u."passwordHash" IS NULL)`);
-      } else {
-        expect(sql).toContain("UPDATE `users` AS u");
-        expect(sql).toContain("JOIN (");
-        expect(sql).toContain("u.`role` = 'LEARNER'");
-        expect(sql).toContain("(v.had_password = 1 OR u.`passwordHash` IS NULL)");
-        expect(sql).not.toMatch(/"|::|FROM \(VALUES/);
-      }
+      expect(sql).toContain("UPDATE `users` AS u");
+      expect(sql).toContain("JOIN (");
+      expect(sql).toContain("u.`role` = 'LEARNER'");
+      expect(sql).toContain("(v.had_password = 1 OR u.`passwordHash` IS NULL)");
+      expect(sql).not.toMatch(/"|::|FROM \(VALUES/);
       const flat = args[0].values;
       let count = 0;
       for (let k = 0; k < flat.length; k += 3) {
         const [id, hash, bound] = flat.slice(k, k + 3) as [string, string, boolean | number];
-        expect(typeof bound).toBe(dialect === "postgresql" ? "boolean" : "number");
+        expect(typeof bound).toBe("number");
         const hadPassword = bound === true || bound === 1;
         const u = t.users.find((x) => x.id === id);
         if (u && u.role === "LEARNER" && (hadPassword || u.passwordHash === null)) {
@@ -118,13 +111,7 @@ vi.mock("@/server/auth/password", async () => ({
   },
 }));
 vi.mock("@/server/db", () => ({ db: fakeDb }));
-/** Which SQL dialect the service uses in this run (both run every test below; mocked database either way). */
-let dialect: "postgresql" | "mysql" = "postgresql";
-vi.mock("@/server/sql-dialect", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/server/sql-dialect")>();
-  return { ...actual, get sqlDialect() { return dialect === "mysql" ? actual.mysqlDialect : actual.postgresqlDialect; } };
-});
-vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects
 
 const { issueLearnerPasswords, resetLearnerPassword, generateUniquePasswords } = await import("@/server/services/learner-passwords");
 const { Prisma } = await import("@/generated/prisma/client");
@@ -158,10 +145,7 @@ beforeEach(() => {
   realCost = false;
 });
 
-describe.each(["postgresql", "mysql"] as const)("%s dialect", (d) => {
-  beforeEach(() => {
-    dialect = d;
-  });
+describe("MySQL dialect", () => {
 
   describe("batch learner passwords: fixed number of statements, bcrypt outside the transaction", () => {
     it.each([1, 10, 50, 100])("reset for %i learner(s): every learner gets a new, unique, correctly hashed password", async (n) => {

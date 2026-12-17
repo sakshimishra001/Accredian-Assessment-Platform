@@ -11,7 +11,7 @@ import { createMonitoringStream } from "@/server/realtime/sse";
  */
 
 vi.mock("@/server/db", () => ({ db: { $transaction: async <T,>(fn: (tx: unknown) => Promise<T>) => fn({}) } }));
-vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 
 const ev = (type: MonitoringEvent["type"], assessmentId = "exam-A", attemptId: string | null = "att-1"): MonitoringEvent => ({ type, assessmentId, attemptId, at: "2026-10-22T10:00:00.000Z" });
 

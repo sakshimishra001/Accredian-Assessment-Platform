@@ -11,14 +11,20 @@
 #   docker compose -f docker/compose.mysql.yml --env-file docker/.env.compose.local down      # keeps data
 #   docker compose -f docker/compose.mysql.yml --env-file docker/.env.compose.local down -v   # deletes it
 #
-# Its own project name, network, MySQL container and named volume: it never touches the development
-# PostgreSQL container or any other database. Migrations run only when you run `migrate` yourself.
+# Its own project name, network, MySQL container and named volume: it never touches any other
+# database. Migrations run only when you run `migrate` yourself.
+#
+# The `mysql` service is also the local development database: `npm run db:up` starts only it and
+# `npm run db:down` stops it (data kept). Point .env at it — DATABASE_URL and MYSQL_DIRECT_URL =
+# mysql://<MYSQL_APP_USER>:<MYSQL_APP_PASSWORD>@127.0.0.1:<MYSQL_HOST_PORT>/<MYSQL_DATABASE> — then
+# npm run db:deploy. (`npm run db:migrate` needs an account that may create the shadow database,
+# e.g. root, in MYSQL_DIRECT_URL; db:migrate / db:reset also need a database name containing dev,
+# local or test, or ALLOW_DEV_DB_COMMAND=<name>.)
 
 name: aap-docker-verify
 
 x-app-env: &app-env
   NODE_ENV: production
-  DB_PROVIDER: mysql
   DATABASE_URL: mysql://${MYSQL_APP_USER:?set MYSQL_APP_USER}:${MYSQL_APP_PASSWORD:?set MYSQL_APP_PASSWORD}@mysql:3306/${MYSQL_DATABASE:?set MYSQL_DATABASE}
   DB_POOL_MAX: "5"
   # Production rules apply: APP_URL must be https and not localhost. Locally the containers are reached
@@ -64,7 +70,7 @@ services:
 
   web:
     image: accredian-assessment-web:local
-    build: { context: .., dockerfile: Dockerfile, target: web, args: { DB_PROVIDER: mysql } }
+    build: { context: .., dockerfile: Dockerfile, target: web }
     environment: *app-env
     ports:
       - "127.0.0.1:${WEB_HOST_PORT:-3100}:3000"
@@ -83,7 +89,7 @@ services:
 
   worker:
     image: accredian-assessment-worker:local
-    build: { context: .., dockerfile: Dockerfile, target: worker, args: { DB_PROVIDER: mysql } }
+    build: { context: .., dockerfile: Dockerfile, target: worker }
     environment: *app-env
     volumes:
       - app-storage:/app/storage

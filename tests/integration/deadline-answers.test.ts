@@ -12,7 +12,7 @@ import { assignBatchToAssessment } from "@/server/services/candidates";
 import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { getAttemptResult } from "@/server/services/results";
 import { learnerOptionToken } from "@/server/security/option-tokens";
-import { assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, hoursFromNow, mcqSingle, resetDatabase, shortAnswer } from "./helpers";
+import { assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, hoursFromNow, mcqSingle, resetDatabase, shortAnswer, storedOptionIds } from "./helpers";
 
 /*
  * Answers at the deadline. Every save and submit is judged by when it ARRIVED at the server (the exam
@@ -39,7 +39,7 @@ const answerRow = (attemptId: string, q: ExamQuestion) =>
 /** A stored answer with its option ids shown as the attempt's option tokens (as the learner sent them). */
 const answerAsSent = async (attemptId: string, q: ExamQuestion) => {
   const row = await answerRow(attemptId, q);
-  return row && { ...row, selectedOptionIds: row.selectedOptionIds.map((id) => learnerOptionToken(attemptId, q.assessmentQuestionId, id)) };
+  return row && { ...row, selectedOptionIds: storedOptionIds(row.selectedOptionIds).map((id) => learnerOptionToken(attemptId, q.assessmentQuestionId, id)) };
 };
 const attemptRow = (id: string) => db.assessmentAttempt.findUniqueOrThrow({ where: { id }, select: { status: true, submittedAt: true, evaluationStatus: true } });
 

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
  * A1: every paper-item writer states allowedFileTypes explicitly ([] unless configured), instead of
- * relying on PostgreSQL's DEFAULT '{}' — the MySQL JSON column has no database default. Writes are
+ * relying on a database default — the MySQL JSON column has none. Writes are
  * captured from an in-memory transaction; the stored rows are otherwise unchanged.
  */
 
@@ -43,7 +43,7 @@ function makeTx() {
 }
 
 vi.mock("@/server/db", () => ({ db: { $transaction: async (fn: (tx: unknown) => unknown) => fn(makeTx()) } }));
-vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 
 const { insertPaperQuestion, insertPaperGroup } = await import("@/server/services/question-papers");
 const { parseQuestionImport, saveImportToPaper } = await import("@/server/services/question-import");

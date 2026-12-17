@@ -3,14 +3,14 @@ import { mysqlConnectionFromUrl } from "../../src/server/db-mysql-config";
 import { checkConnectedMysqlTestDatabase } from "./test-database-guard";
 
 /*
- * Emptying the MySQL 8.4 integration test database (the MySQL counterpart of the PostgreSQL
- * `TRUNCATE … CASCADE` in helpers.ts). Always on its own short-lived connection — never the app's pool —
+ * Emptying the MySQL 8.4 integration test database (helpers.ts resetDatabase, global-setup.ts).
+ * Always on its own short-lived connection — never the app's pool —
  * so the relaxed FOREIGN_KEY_CHECKS of this session ends with it and can't leak into a pooled
  * connection a test then uses. Before anything is deleted, the connection must report DATABASE() =
  * assessment_test on MySQL 8.4 (checkConnectedMysqlTestDatabase). Never prints the URL.
  */
 
-/** The tables helpers.ts resetDatabase names in its PostgreSQL TRUNCATE (same list, same order). */
+/** The tables a reset empties (with every table that references them, transitively). */
 export const RESET_TABLES = [
   "paper_questions", "paper_sections", "question_papers", "exam_credentials", "assessment_candidates", "assessment_questions", "assessments", "question_options", "questions",
   "audit_logs", "batch_members", "batches", "courses", "sessions", "users",
@@ -21,7 +21,7 @@ export const RESET_TABLES = [
 const IDENTIFIER = /^[A-Za-z0-9_]+$/;
 
 type Scope =
-  /** Exactly what PostgreSQL's TRUNCATE … CASCADE empties: RESET_TABLES and every table that references them, transitively. */
+  /** RESET_TABLES and every table that references them, transitively (between tests). */
   | "reset"
   /** Every table except Prisma's migration history (a fresh start before a run). */
   | "all";
@@ -83,7 +83,7 @@ export async function listMysqlTestTables(url: string, scope: Scope): Promise<st
   return withVerifiedConnection(url, (conn) => tablesFor(conn, scope));
 }
 
-/** Empty the MySQL test database (see Scope). DELETE, not TRUNCATE: like PostgreSQL's TRUNCATE without RESTART IDENTITY, and fast on small tables. */
+/** Empty the MySQL test database (see Scope). DELETE, not TRUNCATE: fast on small tables, and ids aren't auto-increment anyway. */
 export async function emptyMysqlTestDatabase(url: string, scope: Scope): Promise<string[]> {
   return withVerifiedConnection(url, async (conn) => {
     const tables = await tablesFor(conn, scope);

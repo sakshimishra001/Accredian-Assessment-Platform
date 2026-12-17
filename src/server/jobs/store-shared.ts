@@ -1,7 +1,7 @@
 import type { ClaimedJob } from "./types";
 
 /*
- * Helpers shared by the PostgreSQL and MySQL job stores: argument checks and result normalisation.
+ * Helpers for the job store: argument checks and result normalisation.
  * Pure — no database access.
  */
 
@@ -23,7 +23,7 @@ export function claimLimit(value: number): number {
   return value;
 }
 
-/** Longest job type or dedupe key: the MySQL columns are VARCHAR(191); PostgreSQL TEXT gets the same limit. */
+/** Longest job type or dedupe key: the MySQL columns are VARCHAR(191). */
 export const MAX_KEY_LENGTH = 191;
 
 /**

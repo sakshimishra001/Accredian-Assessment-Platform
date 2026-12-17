@@ -4,7 +4,7 @@ import { isStringArray, StoredDataError, toStringArray } from "@/lib/json-arrays
 const FIELD = "AttemptResponse.selectedOptionIds";
 
 describe("toStringArray", () => {
-  it("returns a string array unchanged (PostgreSQL text[] and MySQL JSON arrays read alike)", () => {
+  it("returns a string array unchanged (a MySQL JSON array as Prisma reads it)", () => {
     const ids = ["opt-1", "opt-2"];
     expect(toStringArray(ids, FIELD)).toBe(ids);
     expect(toStringArray([], FIELD)).toEqual([]);

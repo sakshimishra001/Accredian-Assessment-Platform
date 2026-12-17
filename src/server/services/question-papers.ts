@@ -10,7 +10,6 @@ import { responseConfigSchema } from "@/lib/validation/files";
 import type { QuestionData } from "@/lib/validation/question";
 import { AuditAction, recordAudit } from "../audit";
 import { toStringArray } from "@/lib/json-arrays";
-import { insensitive } from "../db-filters";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin } from "../authz";
 import { db, type DbTx } from "../db";
@@ -187,7 +186,7 @@ export async function listQuestionPapers(actor: SessionUser, filters: { courseId
   const rows = await db.questionPaper.findMany({
     where: {
       ...(filters.courseId ? { courseId: filters.courseId } : {}),
-      ...(q ? { name: insensitive({ contains: q }) } : {}),
+      ...(q ? { name: { contains: q } } : {}),
     },
     orderBy: [{ updatedAt: "desc" }],
     take: 200,

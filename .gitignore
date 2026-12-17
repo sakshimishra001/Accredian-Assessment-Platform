@@ -42,8 +42,6 @@ yarn-error.log*
 next-env.d.ts
 
 /src/generated/prisma
-# MySQL client (npm run db:generate:mysql), generated alongside the PostgreSQL one until cutover.
-/src/generated/prisma-mysql
 
 # Local PostgreSQL logs
 postgres.log

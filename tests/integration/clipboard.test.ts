@@ -4,7 +4,7 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@
 import { AuditAction } from "@/server/audit";
 import { authenticateExamCredential } from "@/server/auth/exam-login";
 import { validateSessionToken } from "@/server/auth/session";
-import { databaseProvider, db } from "@/server/db";
+import { db } from "@/server/db";
 import { pauseAssessment, resumeAssessment } from "@/server/services/assessment-pause";
 import { createAssessment, publishAssessment } from "@/server/services/assessments";
 import { terminateAttempt } from "@/server/services/attempt-termination";
@@ -126,15 +126,10 @@ describe("recording operations", () => {
       await expect(recordProctoringEvent(l.user, l.attemptId, op("CLIPBOARD_PASTE", forged), at(s.T, 1))).rejects.toBeInstanceOf(ValidationError);
     }
     await recordProctoringEvent(l.user, l.attemptId, op("CLIPBOARD_PASTE"), at(s.T, 2));
-    // The stored JSON as text, on either database (PostgreSQL ::text; MySQL CAST(... AS CHAR)).
-    const [{ hits }] =
-      databaseProvider === "mysql"
-        ? await db.$queryRaw<{ hits: bigint }[]>`
+    // The stored JSON as text (CAST(... AS CHAR)).
+    const [{ hits }] = await db.$queryRaw<{ hits: bigint }[]>`
       SELECT (SELECT COUNT(*) FROM \`proctoring_events\` WHERE CAST(\`metadata\` AS CHAR) LIKE ${"%" + SECRET + "%"})
-           + (SELECT COUNT(*) FROM \`audit_logs\` WHERE CAST(\`metadata\` AS CHAR) LIKE ${"%" + SECRET + "%"}) AS hits`
-        : await db.$queryRaw<{ hits: bigint }[]>`
-      SELECT (SELECT count(*) FROM "proctoring_events" WHERE "metadata"::text LIKE ${"%" + SECRET + "%"})
-           + (SELECT count(*) FROM "audit_logs" WHERE "metadata"::text LIKE ${"%" + SECRET + "%"}) AS hits`;
+           + (SELECT COUNT(*) FROM \`audit_logs\` WHERE CAST(\`metadata\` AS CHAR) LIKE ${"%" + SECRET + "%"}) AS hits`;
     expect(Number(hits)).toBe(0);
     expect(await events(l.attemptId)).toMatchObject([{ eventType: "CLIPBOARD_PASTE", violationNumber: 1, metadata: null }]);
   });

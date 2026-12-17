@@ -1,3 +1,15 @@
+// Assessment Management Platform — MySQL 8.4 schema: the application's database.
+//
+// Converted from the former PostgreSQL schema (removed in Stage 2; see git history), with the type
+// mappings documented in docs/implementation/mysql/SCHEMA_MAPPING.md. tests/unit/mysql-schema-parity.test.ts
+// checks the migrations against this schema and the approved collation.
+//
+// - Every table uses utf8mb4 / utf8mb4_0900_as_ci (set in the migration SQL, enforced by the test).
+// - IDs and other short strings: VARCHAR(191). Longer text: TEXT / MEDIUMTEXT, from validation limits.
+// - String lists are JSON arrays, with no database default.
+// - DateTime is DATETIME(3), always UTC (adapter timezone '+00:00', server default_time_zone=+00:00).
+//
+// Original header:
 // Assessment Management Platform — database schema.
 // Phase 1: identity, sessions, courses/batches, audit log.
 // Phase 2: question bank and assessments.
@@ -10,7 +22,7 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
+  provider = "mysql"
 }
 
 enum Role {
@@ -27,19 +39,19 @@ enum UserStatus {
 }
 
 model User {
-  id           String     @id @default(cuid())
+  id           String     @id @default(cuid()) @db.VarChar(191)
   /// Always stored trimmed and lower-cased. The learner's login identifier (no separate training ID).
-  email        String     @unique
-  name         String
+  email        String     @unique @db.VarChar(254)
+  name         String     @db.VarChar(255)
   /// bcrypt hash. Staff (admin, examiner, reviewer) set theirs through a one-time link; a learner's is
   /// issued by an administrator and is their one password for all their assigned assessments (null
   /// until issued — such a learner can still sign in with a legacy exam credential).
-  passwordHash String?
+  passwordHash String?    @db.VarChar(191)
   role         Role
   status       UserStatus @default(ACTIVE)
-  lastLoginAt  DateTime?
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @updatedAt
+  lastLoginAt  DateTime?  @db.DateTime(3)
+  createdAt    DateTime   @default(now()) @db.DateTime(3)
+  updatedAt    DateTime   @updatedAt @db.DateTime(3)
 
   sessions             Session[]
   batchMemberships     BatchMember[]
@@ -70,19 +82,19 @@ model User {
 
 /// Server-side session. The cookie holds a random token; only its SHA-256 hash is stored.
 model Session {
-  id               String   @id @default(cuid())
-  tokenHash        String   @unique
-  userId           String
+  id               String   @id @default(cuid()) @db.VarChar(191)
+  tokenHash        String   @unique @db.VarChar(191)
+  userId           String   @db.VarChar(191)
   /// Absolute end of the session (sign-in time + the role's maximum lifetime).
-  expiresAt        DateTime
+  expiresAt        DateTime @db.DateTime(3)
   /// Last request seen (updated at most once a minute); the role's idle timeout counts from here.
-  lastSeenAt       DateTime @default(now())
-  ipAddress        String?
-  userAgent        String?
+  lastSeenAt       DateTime @default(now()) @db.DateTime(3)
+  ipAddress        String?  @db.VarChar(191)
+  userAgent        String?  @db.VarChar(512)
   /// Legacy learner sessions only: the exam credential used to sign in (sessions opened with the
   /// learner's own password have none). Deleting/revoking the credential ends the session.
-  examCredentialId String?
-  createdAt        DateTime @default(now())
+  examCredentialId String?  @db.VarChar(191)
+  createdAt        DateTime @default(now()) @db.DateTime(3)
 
   user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   examCredential ExamCredential? @relation(fields: [examCredentialId], references: [id], onDelete: Cascade)
@@ -103,14 +115,14 @@ enum PasswordTokenPurpose {
 /// One-time link for a staff member to set their own password. Only the token's SHA-256 hash is
 /// stored; the link is shown once to the administrator who created it. Used or expired tokens never work.
 model PasswordToken {
-  id          String               @id @default(cuid())
-  userId      String
-  tokenHash   String               @unique
+  id          String               @id @default(cuid()) @db.VarChar(191)
+  userId      String               @db.VarChar(191)
+  tokenHash   String               @unique @db.VarChar(191)
   purpose     PasswordTokenPurpose
-  expiresAt   DateTime
-  usedAt      DateTime?
-  createdById String?
-  createdAt   DateTime             @default(now())
+  expiresAt   DateTime             @db.DateTime(3)
+  usedAt      DateTime?            @db.DateTime(3)
+  createdById String?              @db.VarChar(191)
+  createdAt   DateTime             @default(now()) @db.DateTime(3)
 
   user      User  @relation("PasswordTokenUser", fields: [userId], references: [id], onDelete: Cascade)
   createdBy User? @relation("PasswordTokenCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
@@ -120,13 +132,13 @@ model PasswordToken {
 }
 
 model Course {
-  id          String   @id @default(cuid())
-  code        String   @unique
-  name        String
-  description String?
+  id          String   @id @default(cuid()) @db.VarChar(191)
+  code        String   @unique @db.VarChar(191)
+  name        String   @db.VarChar(255)
+  description String?  @db.Text
   isActive    Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt   DateTime @default(now()) @db.DateTime(3)
+  updatedAt   DateTime @updatedAt @db.DateTime(3)
 
   batches     Batch[]
   assessments Assessment[]
@@ -137,17 +149,17 @@ model Course {
 }
 
 model Batch {
-  id        String    @id @default(cuid())
+  id        String    @id @default(cuid()) @db.VarChar(191)
   /// Optional short code. The product identifies batches by name within a course.
-  code      String?   @unique
+  code      String?   @unique @db.VarChar(191)
   /// Unique within its course.
-  name      String
-  courseId  String
-  startDate DateTime?
-  endDate   DateTime?
+  name      String    @db.VarChar(255)
+  courseId  String    @db.VarChar(191)
+  startDate DateTime? @db.DateTime(3)
+  endDate   DateTime? @db.DateTime(3)
   isActive  Boolean   @default(true)
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  createdAt DateTime  @default(now()) @db.DateTime(3)
+  updatedAt DateTime  @updatedAt @db.DateTime(3)
 
   course      Course        @relation(fields: [courseId], references: [id], onDelete: Restrict)
   members     BatchMember[]
@@ -159,10 +171,10 @@ model Batch {
 }
 
 model BatchMember {
-  id        String   @id @default(cuid())
-  batchId   String
-  userId    String
-  createdAt DateTime @default(now())
+  id        String   @id @default(cuid()) @db.VarChar(191)
+  batchId   String   @db.VarChar(191)
+  userId    String   @db.VarChar(191)
+  createdAt DateTime @default(now()) @db.DateTime(3)
 
   batch Batch @relation(fields: [batchId], references: [id], onDelete: Cascade)
   user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -174,14 +186,14 @@ model BatchMember {
 
 /// Append-only record of important actions. actorId is null for anonymous events (e.g. failed login).
 model AuditLog {
-  id         String   @id @default(cuid())
-  actorId    String?
-  action     String
-  entityType String?
-  entityId   String?
+  id         String   @id @default(cuid()) @db.VarChar(191)
+  actorId    String?  @db.VarChar(191)
+  action     String   @db.VarChar(191)
+  entityType String?  @db.VarChar(191)
+  entityId   String?  @db.VarChar(191)
   metadata   Json?
-  ipAddress  String?
-  createdAt  DateTime @default(now())
+  ipAddress  String?  @db.VarChar(191)
+  createdAt  DateTime @default(now()) @db.DateTime(3)
 
   actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
 
@@ -306,27 +318,27 @@ enum ResultVisibility {
 }
 
 model Question {
-  id            String       @id @default(cuid())
+  id            String       @id @default(cuid()) @db.VarChar(191)
   type          QuestionType
-  text          String
+  text          String       @db.Text
   /// Model answer / marking guidance for subjective questions; explanation for objective ones.
-  guidance      String?
+  guidance      String?      @db.Text
   /// Default marks when added to an assessment (can be overridden per assessment).
   marks         Decimal      @db.Decimal(7, 2)
   /// Marks deducted for a wrong objective answer. Always 0 for subjective questions.
   negativeMarks Decimal      @default(0) @db.Decimal(7, 2)
-  topic         String?
+  topic         String?      @db.VarChar(191)
   difficulty    Difficulty   @default(MEDIUM)
   /// Optional course tag for filtering the bank.
-  courseId      String?
+  courseId      String?      @db.VarChar(191)
   /// "Inactive" in the UI. Inactive questions stay in existing assessments but cannot be newly added.
   isArchived    Boolean      @default(false)
   /// Incremented on every content edit. Assessment snapshots record the version they copied.
   version       Int          @default(1)
-  createdById   String
-  updatedById   String?
-  createdAt     DateTime     @default(now())
-  updatedAt     DateTime     @updatedAt
+  createdById   String       @db.VarChar(191)
+  updatedById   String?      @db.VarChar(191)
+  createdAt     DateTime     @default(now()) @db.DateTime(3)
+  updatedAt     DateTime     @updatedAt @db.DateTime(3)
 
   course      Course?              @relation(fields: [courseId], references: [id], onDelete: SetNull)
   createdBy   User                 @relation("QuestionCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
@@ -342,9 +354,9 @@ model Question {
 }
 
 model QuestionOption {
-  id         String  @id @default(cuid())
-  questionId String
-  text       String
+  id         String  @id @default(cuid()) @db.VarChar(191)
+  questionId String  @db.VarChar(191)
+  text       String  @db.Text
   isCorrect  Boolean @default(false)
   position   Int
 
@@ -355,21 +367,21 @@ model QuestionOption {
 }
 
 model Assessment {
-  id                           String               @id @default(cuid())
-  name                         String
-  description                  String?
+  id                           String               @id @default(cuid()) @db.VarChar(191)
+  name                         String               @db.VarChar(255)
+  description                  String?              @db.Text
   /// Shown to learners before they start.
-  instructions                 String?
-  courseId                     String
+  instructions                 String?              @db.Text
+  courseId                     String               @db.VarChar(191)
   /// The exact approved question paper (version) this assessment delivers.
-  paperId                      String?
+  paperId                      String?              @db.VarChar(191)
   /// The batch that takes the assessment; its learners are the eligible candidates.
-  batchId                      String?
+  batchId                      String?              @db.VarChar(191)
   type                         AssessmentType
   status                       AssessmentStatus     @default(DRAFT)
   durationMinutes              Int
-  startAt                      DateTime
-  endAt                        DateTime
+  startAt                      DateTime             @db.DateTime(3)
+  endAt                        DateTime             @db.DateTime(3)
   maxAttempts                  Int                  @default(1)
   passingMarks                 Decimal              @db.Decimal(7, 2)
   resultVisibility             ResultVisibility     @default(ON_PUBLISH)
@@ -410,14 +422,14 @@ model Assessment {
   /// so a batch extension also covers learners who hadn't started yet. Attempts running at the time get
   /// their own grant (attempt_time_extensions). 0 — no batch extension.
   batchExtensionSeconds        Int                  @default(0)
-  createdById                  String
-  scheduledAt                  DateTime?
+  createdById                  String               @db.VarChar(191)
+  scheduledAt                  DateTime?            @db.DateTime(3)
   /// When the current pause began (set only while status is PAUSED).
-  pausedAt                     DateTime?
-  publishedAt                  DateTime?
-  archivedAt                   DateTime?
-  createdAt                    DateTime             @default(now())
-  updatedAt                    DateTime             @updatedAt
+  pausedAt                     DateTime?            @db.DateTime(3)
+  publishedAt                  DateTime?            @db.DateTime(3)
+  archivedAt                   DateTime?            @db.DateTime(3)
+  createdAt                    DateTime             @default(now()) @db.DateTime(3)
+  updatedAt                    DateTime             @updatedAt @db.DateTime(3)
 
   course                Course                           @relation(fields: [courseId], references: [id], onDelete: Restrict)
   createdBy             User                             @relation("AssessmentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
@@ -443,9 +455,9 @@ model Assessment {
 /// A question placed in an assessment. `snapshot` freezes the question content when the
 /// assessment is scheduled, so later edits in the bank never change a live or past assessment.
 model AssessmentQuestion {
-  id              String   @id @default(cuid())
-  assessmentId    String
-  questionId      String
+  id              String   @id @default(cuid()) @db.VarChar(191)
+  assessmentId    String   @db.VarChar(191)
+  questionId      String   @db.VarChar(191)
   position        Int
   marks           Decimal  @db.Decimal(7, 2)
   negativeMarks   Decimal  @default(0) @db.Decimal(7, 2)
@@ -455,8 +467,8 @@ model AssessmentQuestion {
   /// Question.version the snapshot was taken from.
   questionVersion Int      @default(1)
   /// Set when the question came from the assessment's question paper: its section/case there.
-  paperQuestionId String?
-  createdAt       DateTime @default(now())
+  paperQuestionId String?  @db.VarChar(191)
+  createdAt       DateTime @default(now()) @db.DateTime(3)
 
   assessment    Assessment        @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
   question      Question          @relation(fields: [questionId], references: [id], onDelete: Restrict)
@@ -477,13 +489,13 @@ model AssessmentQuestion {
 /// A learner assigned to sit an assessment. The optional examiner assignment lives here, so it is
 /// always specific to one assessment: marking Rahul in Assessment A gives no access to Assessment B.
 model AssessmentCandidate {
-  id                 String    @id @default(cuid())
-  assessmentId       String
-  learnerId          String
+  id                 String    @id @default(cuid()) @db.VarChar(191)
+  assessmentId       String    @db.VarChar(191)
+  learnerId          String    @db.VarChar(191)
   /// The examiner who evaluates this candidate's submission for this assessment.
-  examinerId         String?
-  examinerAssignedAt DateTime?
-  createdAt          DateTime  @default(now())
+  examinerId         String?   @db.VarChar(191)
+  examinerAssignedAt DateTime? @db.DateTime(3)
+  createdAt          DateTime  @default(now()) @db.DateTime(3)
 
   assessment  Assessment          @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
   learner     User                @relation("CandidateLearner", fields: [learnerId], references: [id], onDelete: Cascade)
@@ -501,11 +513,11 @@ model AssessmentCandidate {
 /// may only access the assessments they are assigned to (see assertCanProctor); one assessment
 /// can have several proctors. Created and removed by an administrator, audited.
 model AssessmentProctor {
-  id           String   @id @default(cuid())
-  assessmentId String
-  proctorId    String
-  assignedById String
-  createdAt    DateTime @default(now())
+  id           String   @id @default(cuid()) @db.VarChar(191)
+  assessmentId String   @db.VarChar(191)
+  proctorId    String   @db.VarChar(191)
+  assignedById String   @db.VarChar(191)
+  createdAt    DateTime @default(now()) @db.DateTime(3)
 
   assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
   proctor    User       @relation("AssessmentProctorUser", fields: [proctorId], references: [id], onDelete: Cascade)
@@ -525,17 +537,17 @@ enum ExamCredentialStatus {
 /// Temporary, assessment-specific exam password for one candidate. Only a bcrypt hash is stored;
 /// the plain code is shown once when issued. Expiry is derived from validUntil, not a status.
 model ExamCredential {
-  id          String               @id @default(cuid())
-  candidateId String
-  codeHash    String
+  id          String               @id @default(cuid()) @db.VarChar(191)
+  candidateId String               @db.VarChar(191)
+  codeHash    String               @db.VarChar(191)
   status      ExamCredentialStatus @default(ACTIVE)
-  validFrom   DateTime
-  validUntil  DateTime
-  issuedById  String
-  revokedAt   DateTime?
-  revokedById String?
-  lastUsedAt  DateTime?
-  createdAt   DateTime             @default(now())
+  validFrom   DateTime             @db.DateTime(3)
+  validUntil  DateTime             @db.DateTime(3)
+  issuedById  String               @db.VarChar(191)
+  revokedAt   DateTime?            @db.DateTime(3)
+  revokedById String?              @db.VarChar(191)
+  lastUsedAt  DateTime?            @db.DateTime(3)
+  createdAt   DateTime             @default(now()) @db.DateTime(3)
 
   candidate AssessmentCandidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
   issuedBy  User                @relation("CredentialIssuedBy", fields: [issuedById], references: [id], onDelete: Restrict)
@@ -577,29 +589,29 @@ enum QuestionGroupType {
 /// The primary academic object. Approved papers never change: edits after approval go into a new
 /// version (basedOnId → the approved paper, version + 1).
 model QuestionPaper {
-  id              String              @id @default(cuid())
-  name            String
-  description     String?
+  id              String              @id @default(cuid()) @db.VarChar(191)
+  name            String              @db.VarChar(255)
+  description     String?             @db.Text
   /// Shown to learners before they start.
-  instructions    String?
-  courseId        String
-  subject         String?
+  instructions    String?             @db.Text
+  courseId        String              @db.VarChar(191)
+  subject         String?             @db.VarChar(191)
   /// Suggested assessment duration; the assessment sets the real one.
   durationMinutes Int?
   status          QuestionPaperStatus @default(DRAFT)
   version         Int                 @default(1)
-  basedOnId       String?
-  sourceFileName  String?
-  createdById     String
-  updatedById     String?
-  submittedAt     DateTime?
-  reviewedById    String?
-  reviewedAt      DateTime?
+  basedOnId       String?             @db.VarChar(191)
+  sourceFileName  String?             @db.VarChar(255)
+  createdById     String              @db.VarChar(191)
+  updatedById     String?             @db.VarChar(191)
+  submittedAt     DateTime?           @db.DateTime(3)
+  reviewedById    String?             @db.VarChar(191)
+  reviewedAt      DateTime?           @db.DateTime(3)
   /// Reviewer's note: the reason on rejection, optional comment on approval.
-  reviewNote      String?
-  approvedAt      DateTime?
-  createdAt       DateTime            @default(now())
-  updatedAt       DateTime            @updatedAt
+  reviewNote      String?             @db.Text
+  approvedAt      DateTime?           @db.DateTime(3)
+  createdAt       DateTime            @default(now()) @db.DateTime(3)
+  updatedAt       DateTime            @updatedAt @db.DateTime(3)
 
   course      Course          @relation(fields: [courseId], references: [id], onDelete: Restrict)
   createdBy   User            @relation("PaperCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
@@ -617,10 +629,10 @@ model QuestionPaper {
 }
 
 model PaperSection {
-  id           String             @id @default(cuid())
-  paperId      String
-  title        String
-  instructions String?
+  id           String             @id @default(cuid()) @db.VarChar(191)
+  paperId      String             @db.VarChar(191)
+  title        String             @db.VarChar(255)
+  instructions String?            @db.Text
   /// 1-based display order within the paper.
   position     Int
   /// false = the learner may skip the whole section.
@@ -628,8 +640,8 @@ model PaperSection {
   attemptRule  SectionAttemptRule @default(ALL)
   /// N for ANY_N / EXACTLY_N / UP_TO_N / BEST_N; null for ALL.
   attemptCount Int?
-  createdAt    DateTime           @default(now())
-  updatedAt    DateTime           @updatedAt
+  createdAt    DateTime           @default(now()) @db.DateTime(3)
+  updatedAt    DateTime           @updatedAt @db.DateTime(3)
 
   paper QuestionPaper   @relation(fields: [paperId], references: [id], onDelete: Cascade)
   items PaperQuestion[]
@@ -642,13 +654,13 @@ model PaperSection {
 /// question, same shape as AssessmentQuestion.snapshot) or a group (groupType, no questionId) whose
 /// children are questions. One level of nesting only.
 model PaperQuestion {
-  id               String             @id @default(cuid())
-  paperId          String
-  sectionId        String
-  parentId         String?
+  id               String             @id @default(cuid()) @db.VarChar(191)
+  paperId          String             @db.VarChar(191)
+  sectionId        String             @db.VarChar(191)
+  parentId         String?            @db.VarChar(191)
   /// 1-based order among siblings (same section and parent).
   position         Int
-  questionId       String?
+  questionId       String?            @db.VarChar(191)
   groupType        QuestionGroupType?
   /// Marks for this question in this paper; null for groups (their marks are the children's sum).
   marks            Decimal?           @db.Decimal(7, 2)
@@ -659,13 +671,14 @@ model PaperQuestion {
   questionVersion  Int?
   /// How the learner answers a written question: text, a file, or both (objective questions: TEXT, unused).
   responseType     ResponseType       @default(TEXT)
-  /// Lower-case extensions a learner may upload (file responses), e.g. {pdf,docx}.
-  allowedFileTypes String[]           @default([])
+  /// Lower-case extensions a learner may upload (file responses), e.g. ["pdf","docx"].
+  /// PostgreSQL String[] → JSON array of strings. No database default: every writer supplies [].
+  allowedFileTypes Json
   maxFileSizeMb    Int                @default(20)
   maxFiles         Int                @default(1)
   /// Whether an uploaded file is required before the learner can submit.
   fileRequired     Boolean            @default(false)
-  createdAt        DateTime           @default(now())
+  createdAt        DateTime           @default(now()) @db.DateTime(3)
 
   paper               QuestionPaper           @relation(fields: [paperId], references: [id], onDelete: Cascade)
   section             PaperSection            @relation(fields: [sectionId], references: [id], onDelete: Cascade)
@@ -706,17 +719,17 @@ enum EvaluationStatus {
 /// One sitting of an assessment by a candidate. Never deleted: it is the record of who took the
 /// exam, when, and what they answered.
 model AssessmentAttempt {
-  id                      String           @id @default(cuid())
-  assessmentId            String
-  learnerId               String
-  candidateId             String
+  id                      String           @id @default(cuid()) @db.VarChar(191)
+  assessmentId            String           @db.VarChar(191)
+  learnerId               String           @db.VarChar(191)
+  candidateId             String           @db.VarChar(191)
   /// 1-based; the unique (candidate, number) pair makes concurrent starts safe.
   attemptNumber           Int
   status                  AttemptStatus    @default(IN_PROGRESS)
-  startedAt               DateTime
+  startedAt               DateTime         @db.DateTime(3)
   /// When the attempt ends: start + duration, capped at the window end in WINDOW timing mode.
   /// Moved later by each administrator pause the attempt sat through (see pausedSeconds).
-  deadlineAt              DateTime
+  deadlineAt              DateTime         @db.DateTime(3)
   /// Total time this attempt spent in administrator pauses; it isn't counted against the learner.
   pausedSeconds           Int              @default(0)
   /// Total extra time granted by administrators (sum of `extensions`); added to the deadline and,
@@ -725,26 +738,26 @@ model AssessmentAttempt {
   /// Focus monitoring: the server's count of times the learner left the exam (never the browser's).
   focusViolations         Int              @default(0)
   /// The last focus-loss incident counted, so a repeated report of the same incident counts once.
-  focusLastIncidentId     String?
+  focusLastIncidentId     String?          @db.VarChar(191)
   /// Set when the focus-violation limit locked the attempt: no answering or submitting from then on.
-  lockedAt                DateTime?
-  lastActivityAt          DateTime
+  lockedAt                DateTime?        @db.DateTime(3)
+  lastActivityAt          DateTime         @db.DateTime(3)
   /// Set for SUBMITTED (when the learner submitted) and AUTO_SUBMITTED (the deadline).
-  submittedAt             DateTime?
+  submittedAt             DateTime?        @db.DateTime(3)
   /// The exam session that started the attempt (used when resuming in a new session is not allowed).
-  startedSessionId        String?
-  examCredentialId        String?
+  startedSessionId        String?          @db.VarChar(191)
+  examCredentialId        String?          @db.VarChar(191)
   /// Meaningful once the attempt is submitted.
   evaluationStatus        EvaluationStatus @default(PENDING)
-  evaluationFinalizedAt   DateTime?
-  evaluationFinalizedById String?
+  evaluationFinalizedAt   DateTime?        @db.DateTime(3)
+  evaluationFinalizedById String?          @db.VarChar(191)
   /// Set when an administrator terminated the attempt (status TERMINATED): when, who and why.
   /// The reason is for staff only; learners are never shown it.
-  terminatedAt            DateTime?
-  terminatedById          String?
-  terminationReason       String?
-  createdAt               DateTime         @default(now())
-  updatedAt               DateTime         @updatedAt
+  terminatedAt            DateTime?        @db.DateTime(3)
+  terminatedById          String?          @db.VarChar(191)
+  terminationReason       String?          @db.Text
+  createdAt               DateTime         @default(now()) @db.DateTime(3)
+  updatedAt               DateTime         @updatedAt @db.DateTime(3)
 
   assessment            Assessment             @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
   evaluationFinalizedBy User?                  @relation("AttemptEvaluationFinalizedBy", fields: [evaluationFinalizedById], references: [id], onDelete: SetNull)
@@ -769,17 +782,17 @@ model AssessmentAttempt {
 /// One administrator-approved time extension of one attempt. Never updated or deleted: the history
 /// of every grant (the attempt's extensionSeconds is their running total).
 model AttemptTimeExtension {
-  id              String   @id @default(cuid())
-  attemptId       String
+  id              String   @id @default(cuid()) @db.VarChar(191)
+  attemptId       String   @db.VarChar(191)
   minutes         Int
-  reason          String
-  grantedById     String?
+  reason          String   @db.Text
+  grantedById     String?  @db.VarChar(191)
   /// The attempt's effective end just before and after this grant.
-  previousEndAt   DateTime
-  newEndAt        DateTime
+  previousEndAt   DateTime @db.DateTime(3)
+  newEndAt        DateTime @db.DateTime(3)
   /// Shared by the grants of one bulk extension (selected learners / the whole batch).
-  bulkOperationId String?
-  createdAt       DateTime @default(now())
+  bulkOperationId String?  @db.VarChar(191)
+  createdAt       DateTime @default(now()) @db.DateTime(3)
 
   attempt   AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
   grantedBy User?             @relation("ExtensionGrantedBy", fields: [grantedById], references: [id], onDelete: SetNull)
@@ -790,24 +803,25 @@ model AttemptTimeExtension {
 
 /// A learner's saved answer to one question of an attempt. Not scored here.
 model AttemptResponse {
-  id                   String    @id @default(cuid())
-  attemptId            String
-  assessmentId         String
-  assessmentQuestionId String
+  id                   String    @id @default(cuid()) @db.VarChar(191)
+  attemptId            String    @db.VarChar(191)
+  assessmentId         String    @db.VarChar(191)
+  assessmentQuestionId String    @db.VarChar(191)
   /// Objective questions: ids of the chosen options from the question snapshot.
-  selectedOptionIds    String[]  @default([])
+  /// PostgreSQL String[] → JSON array of strings. No database default: every writer supplies [].
+  selectedOptionIds    Json
   /// Subjective questions: the written answer.
-  textAnswer           String?
+  textAnswer           String?   @db.MediumText
   markedForReview      Boolean   @default(false)
   /// Highest client sequence applied; older (out-of-order) autosaves are ignored.
   clientSeq            Int       @default(0)
   /// Examiner-awarded marks for a written answer (objective answers are scored from the snapshot).
   awardedMarks         Decimal?  @db.Decimal(7, 2)
-  examinerComment      String?
-  evaluatedById        String?
-  evaluatedAt          DateTime?
-  createdAt            DateTime  @default(now())
-  updatedAt            DateTime  @updatedAt
+  examinerComment      String?   @db.Text
+  evaluatedById        String?   @db.VarChar(191)
+  evaluatedAt          DateTime? @db.DateTime(3)
+  createdAt            DateTime  @default(now()) @db.DateTime(3)
+  updatedAt            DateTime  @updatedAt @db.DateTime(3)
 
   attempt            AssessmentAttempt  @relation(fields: [attemptId, assessmentId], references: [id, assessmentId], onDelete: Cascade)
   evaluatedBy        User?              @relation("ResponseEvaluatedBy", fields: [evaluatedById], references: [id], onDelete: SetNull)
@@ -844,25 +858,25 @@ enum FileScanStatus {
 
 /// Metadata of a stored file. The bytes live in the storage provider under `storageKey`.
 model StoredFile {
-  id            String            @id @default(cuid())
+  id            String            @id @default(cuid()) @db.VarChar(191)
   /// Opaque key generated by the server (never a client-supplied path).
-  storageKey    String            @unique
-  storageDriver String
+  storageKey    String            @unique @db.VarChar(255)
+  storageDriver String            @db.VarChar(191)
   /// Original file name (sanitised), shown to users.
-  fileName      String
+  fileName      String            @db.VarChar(255)
   /// Lower-case extension without the dot.
-  extension     String
+  extension     String            @db.VarChar(191)
   /// MIME type decided by the server from the extension and the file's content.
-  mimeType      String
+  mimeType      String            @db.VarChar(191)
   sizeBytes     Int
-  sha256        String
+  sha256        String            @db.VarChar(191)
   purpose       StoredFilePurpose
   /// Infected uploads are rejected, so a stored file is either CLEAN or NOT_SCANNED.
   scanStatus    FileScanStatus    @default(NOT_SCANNED)
   /// Name of the scanner that checked the file (null when not scanned).
-  scannedBy     String?
-  uploadedById  String
-  createdAt     DateTime          @default(now())
+  scannedBy     String?           @db.VarChar(191)
+  uploadedById  String            @db.VarChar(191)
+  createdAt     DateTime          @default(now()) @db.DateTime(3)
 
   uploadedBy        User                    @relation("FileUploadedBy", fields: [uploadedById], references: [id], onDelete: Restrict)
   materials         PaperQuestionMaterial[]
@@ -874,12 +888,12 @@ model StoredFile {
 
 /// A supporting material shown with a question of a question paper (and the assessments using it).
 model PaperQuestionMaterial {
-  id              String   @id @default(cuid())
-  paperQuestionId String
-  fileId          String
-  description     String?
+  id              String   @id @default(cuid()) @db.VarChar(191)
+  paperQuestionId String   @db.VarChar(191)
+  fileId          String   @db.VarChar(191)
+  description     String?  @db.Text
   position        Int
-  createdAt       DateTime @default(now())
+  createdAt       DateTime @default(now()) @db.DateTime(3)
 
   paperQuestion PaperQuestion @relation(fields: [paperQuestionId], references: [id], onDelete: Cascade)
   file          StoredFile    @relation(fields: [fileId], references: [id], onDelete: Restrict)
@@ -891,10 +905,10 @@ model PaperQuestionMaterial {
 
 /// A file a learner uploaded as (part of) their answer to one question of one attempt.
 model AnswerAttachment {
-  id         String   @id @default(cuid())
-  responseId String
-  fileId     String   @unique
-  createdAt  DateTime @default(now())
+  id         String   @id @default(cuid()) @db.VarChar(191)
+  responseId String   @db.VarChar(191)
+  fileId     String   @unique @db.VarChar(191)
+  createdAt  DateTime @default(now()) @db.DateTime(3)
 
   response AttemptResponse @relation(fields: [responseId], references: [id], onDelete: Cascade)
   file     StoredFile      @relation(fields: [fileId], references: [id], onDelete: Restrict)
@@ -945,22 +959,22 @@ enum DeliveryStatus {
 
 /// Organisation-wide email template.
 model CommunicationTemplate {
-  id          String            @id @default(cuid())
-  name        String            @unique
+  id          String            @id @default(cuid()) @db.VarChar(191)
+  name        String            @unique @db.VarChar(255)
   type        CommunicationType
   /// When the template is meant to be used (descriptive, e.g. "On assessment publish").
-  trigger     String
-  subject     String
+  trigger     String            @db.VarChar(255)
+  subject     String            @db.VarChar(255)
   /// Lightweight markup (**bold**, _italic_, "- " bullets, [text](url)) with {{variables}}.
-  body        String
+  body        String            @db.MediumText
   status      TemplateStatus    @default(DRAFT)
-  fromName    String
-  fromEmail   String
-  replyTo     String?
-  createdById String
-  updatedById String?
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
+  fromName    String            @db.VarChar(255)
+  fromEmail   String            @db.VarChar(254)
+  replyTo     String?           @db.VarChar(254)
+  createdById String            @db.VarChar(191)
+  updatedById String?           @db.VarChar(191)
+  createdAt   DateTime          @default(now()) @db.DateTime(3)
+  updatedAt   DateTime          @updatedAt @db.DateTime(3)
 
   settings AssessmentCommunicationSetting[]
   logs     CommunicationLog[]
@@ -971,17 +985,17 @@ model CommunicationTemplate {
 
 /// One communication of one assessment: on/off, which template, an assessment-only override, timing.
 model AssessmentCommunicationSetting {
-  id              String             @id @default(cuid())
-  assessmentId    String
+  id              String             @id @default(cuid()) @db.VarChar(191)
+  assessmentId    String             @db.VarChar(191)
   event           CommunicationEvent
   enabled         Boolean            @default(false)
-  templateId      String?
-  overrideSubject String?
-  overrideBody    String?
+  templateId      String?            @db.VarChar(191)
+  overrideSubject String?            @db.VarChar(255)
+  overrideBody    String?            @db.MediumText
   /// Reminders only.
   reminderTiming  ReminderTiming?
-  reminderAt      DateTime?
-  updatedAt       DateTime           @updatedAt
+  reminderAt      DateTime?          @db.DateTime(3)
+  updatedAt       DateTime           @updatedAt @db.DateTime(3)
 
   assessment Assessment             @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
   template   CommunicationTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
@@ -995,36 +1009,36 @@ model AssessmentCommunicationSetting {
 /// PENDING and returns; the delivery worker sends it and records what the provider reported,
 /// retrying failures with backoff until MAX attempts.
 model CommunicationLog {
-  id                String              @id @default(cuid())
-  assessmentId      String?
+  id                String              @id @default(cuid()) @db.VarChar(191)
+  assessmentId      String?             @db.VarChar(191)
   event             CommunicationEvent?
-  templateId        String?
-  recipientUserId   String?
-  recipientEmail    String
-  subject           String
+  templateId        String?             @db.VarChar(191)
+  recipientUserId   String?             @db.VarChar(191)
+  recipientEmail    String              @db.VarChar(254)
+  subject           String              @db.VarChar(512)
   status            DeliveryStatus
   /// Name of the email provider that handled it (e.g. "outbox", "test"); null until a worker picks it up.
-  provider          String?
-  providerMessageId String?
-  error             String?
+  provider          String?             @db.VarChar(191)
+  providerMessageId String?             @db.VarChar(191)
+  error             String?             @db.Text
   /// The rendered email, kept for delivery (and retries).
-  fromName          String?
-  fromEmail         String?
-  replyTo           String?
-  textBody          String?
-  htmlBody          String?
+  fromName          String?             @db.VarChar(255)
+  fromEmail         String?             @db.VarChar(254)
+  replyTo           String?             @db.VarChar(254)
+  textBody          String?             @db.MediumText
+  htmlBody          String?             @db.MediumText
   /// Delivery attempts so far.
   attempts          Int                 @default(0)
   /// When the email may be (re)tried; PENDING rows wait until then.
-  nextAttemptAt     DateTime?
+  nextAttemptAt     DateTime?           @db.DateTime(3)
   /// SENDING rows belong to a worker until then; afterwards another worker may take them over.
-  lockedUntil       DateTime?
-  lastAttemptAt     DateTime?
-  deliveredAt       DateTime?
+  lockedUntil       DateTime?           @db.DateTime(3)
+  lastAttemptAt     DateTime?           @db.DateTime(3)
+  deliveredAt       DateTime?           @db.DateTime(3)
   /// Idempotency key for automatic emails that must go out once (e.g. "RESULT_PUBLISHED:<attemptId>");
   /// a second email with the same key is never recorded. Null for emails without one.
-  dedupeKey         String?             @unique
-  createdAt         DateTime            @default(now())
+  dedupeKey         String?             @unique @db.VarChar(191)
+  createdAt         DateTime            @default(now()) @db.DateTime(3)
 
   assessment Assessment?            @relation(fields: [assessmentId], references: [id], onDelete: SetNull)
   template   CommunicationTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
@@ -1037,12 +1051,12 @@ model CommunicationLog {
 
 /// One proctoring event of an attempt — append-only: recorded by the server, never edited.
 model ProctoringEvent {
-  id              String              @id @default(cuid())
-  attemptId       String
+  id              String              @id @default(cuid()) @db.VarChar(191)
+  attemptId       String              @db.VarChar(191)
   eventType       ProctoringEventType
   severity        ProctoringSeverity
   /// When it happened, by the server's clock (never the browser's).
-  timestamp       DateTime
+  timestamp       DateTime            @db.DateTime(3)
   /// How long it lasted, as reported by the browser (e.g. time away from the exam), if known.
   durationMs      Int?
   /// The attempt's violation count after this event (server-calculated); null for non-violations.
@@ -1050,7 +1064,7 @@ model ProctoringEvent {
   actionTaken     ProctoringAction?
   /// Small, non-sensitive details (never camera frames, audio, video or biometric data).
   metadata        Json?
-  createdAt       DateTime            @default(now())
+  createdAt       DateTime            @default(now()) @db.DateTime(3)
 
   attempt AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
 
@@ -1064,20 +1078,20 @@ model ProctoringEvent {
 /// refused (Restrict), so stored images are never orphaned: a retention job must delete the stored
 /// object first, then this row.
 model ProctoringEvidence {
-  id             String                 @id @default(cuid())
-  assessmentId   String
-  attemptId      String
+  id             String                 @id @default(cuid()) @db.VarChar(191)
+  assessmentId   String                 @db.VarChar(191)
+  attemptId      String                 @db.VarChar(191)
   type           ProctoringEvidenceType
   /// Opaque, server-generated key within the evidence storage (driver below).
-  storagePath    String                 @unique
-  storageDriver  String
-  mimeType       String
+  storagePath    String                 @unique @db.VarChar(255)
+  storageDriver  String                 @db.VarChar(191)
+  mimeType       String                 @db.VarChar(191)
   fileSize       Int?
   /// When the server received it (the browser's clock is never trusted).
-  capturedAt     DateTime
+  capturedAt     DateTime               @db.DateTime(3)
   /// A proctoring event this snapshot relates to, if any.
-  relatedEventId String?
-  createdAt      DateTime               @default(now())
+  relatedEventId String?                @db.VarChar(191)
+  createdAt      DateTime               @default(now()) @db.DateTime(3)
 
   assessment Assessment        @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
   attempt    AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
@@ -1091,15 +1105,15 @@ model ProctoringEvidence {
 /// A one-way message from a proctor or administrator to the learner of a running attempt (phase 8).
 /// Informational only: it never affects scoring, violations, timing, answers or submission.
 model ProctorNotification {
-  id           String    @id @default(cuid())
-  assessmentId String
-  attemptId    String
-  senderUserId String
+  id           String    @id @default(cuid()) @db.VarChar(191)
+  assessmentId String    @db.VarChar(191)
+  attemptId    String    @db.VarChar(191)
+  senderUserId String    @db.VarChar(191)
   /// 3–300 characters, trimmed (validated on the server).
-  message      String
-  createdAt    DateTime  @default(now())
+  message      String    @db.Text
+  createdAt    DateTime  @default(now()) @db.DateTime(3)
   /// When the learner acknowledged it ("Got it"); null while unread.
-  readAt       DateTime?
+  readAt       DateTime? @db.DateTime(3)
 
   assessment Assessment        @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
   attempt    AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
@@ -1131,35 +1145,36 @@ enum JobStatus {
 /// what it refers to (its handler must cope with the target being gone). Email delivery is not a
 /// job — communication_logs stays the email outbox.
 model Job {
-  id             String    @id @default(cuid())
+  id             String    @id @default(cuid()) @db.VarChar(191)
   /// What to run, e.g. "assessment.deadline_sweep": a short identifier the application maps to a
   /// handler. A string, not an enum, so adding a job type needs no migration on either database.
-  type           String
+  type           String    @db.VarChar(191)
   /// The handler's input, kept minimal: identifiers only — never personal data, credentials or file
   /// contents. Null when the type needs none. No database default (MySQL JSON columns have none).
   payload        Json?
   status         JobStatus @default(PENDING)
   /// Earliest time the job may run (a retry moves it later).
-  runAt          DateTime  @default(now())
+  runAt          DateTime  @default(now()) @db.DateTime(3)
   /// Claims so far, counted when claimed (so a worker that died mid-run still uses one up).
   attempts       Int       @default(0)
   /// Set when the job is recorded, from its type's retry policy; no database default.
   maxAttempts    Int
   /// The worker instance holding the lease while RUNNING; null otherwise.
-  leaseOwner     String?
+  leaseOwner     String?   @db.VarChar(191)
   /// A RUNNING job belongs to leaseOwner until then; afterwards another worker may take it over.
-  leaseExpiresAt DateTime?
+  leaseExpiresAt DateTime? @db.DateTime(3)
   /// The most recent failure, shortened by the application (never secrets or personal data).
-  lastError      String?
+  lastError      String?   @db.Text
   /// Idempotency key: a second job with the same key is never recorded. Null for jobs without one.
-  /// Case-sensitive (exact match) on both databases.
-  dedupeKey      String?   @unique
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  /// Case-sensitive, as on PostgreSQL: the column is utf8mb4_0900_bin, set in the migration because
+  /// Prisma's schema language can't state a column collation (SCHEMA_MAPPING.md, Jobs table).
+  dedupeKey      String?   @unique @db.VarChar(191)
+  createdAt      DateTime  @default(now()) @db.DateTime(3)
+  updatedAt      DateTime  @updatedAt @db.DateTime(3)
   /// When the latest attempt started.
-  startedAt      DateTime?
+  startedAt      DateTime? @db.DateTime(3)
   /// When the job reached SUCCEEDED or DEAD.
-  completedAt    DateTime?
+  completedAt    DateTime? @db.DateTime(3)
 
   /// Polling and scheduled execution: PENDING jobs whose runAt has passed, oldest first.
   @@index([status, runAt])

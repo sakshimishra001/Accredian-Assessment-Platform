@@ -6,7 +6,7 @@
 --
 -- Every statement is a SELECT inside a READ ONLY transaction that is rolled back; nothing is
 -- written. Each section returns rows that would not fit the MySQL 8.4 schema
--- (prisma/mysql/schema.prisma). A clean result is 0 in every "rows_*" / "duplicates" column and
+-- (prisma/schema.prisma). A clean result is 0 in every "rows_*" / "duplicates" column and
 -- no rows in the listing sections. Column-length checks are generated from the MySQL schema;
 -- regenerate them if that schema changes (see SCHEMA_MAPPING.md).
 -- =============================================================================================

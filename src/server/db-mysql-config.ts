@@ -17,7 +17,7 @@ export class DatabaseConfigError extends Error {
 
 /**
  * Session settings every connection must have: READ COMMITTED — the exam code's lock-then-read pattern
- * needs per-statement snapshots, as on PostgreSQL (docs/implementation/mysql/TRANSACTIONS_AND_ISOLATION.md)
+ * needs per-statement snapshots (docs/implementation/mysql/TRANSACTIONS_AND_ISOLATION.md)
  * — and UTC for database-side time (CURRENT_TIMESTAMP(3) defaults, NOW()). The startup session check
  * (db-session-check.ts) expects exactly these values.
  */
@@ -74,7 +74,7 @@ export function mysqlConnectionFromUrl(url: string): MysqlConnection {
   } catch {
     throw new DatabaseConfigError("DATABASE_URL is not a valid connection string.");
   }
-  if (u.protocol !== "mysql:" && u.protocol !== "mariadb:") throw new DatabaseConfigError("DATABASE_URL must be a mysql:// connection string when DB_PROVIDER is mysql.");
+  if (u.protocol !== "mysql:" && u.protocol !== "mariadb:") throw new DatabaseConfigError("DATABASE_URL must be a mysql:// connection string (MySQL 8.4 is the only supported database).");
   if (!u.hostname) throw new DatabaseConfigError("DATABASE_URL must name a host.");
   const database = decodeURIComponent(u.pathname.replace(/^\//, ""));
   if (!database || database.includes("/")) throw new DatabaseConfigError("DATABASE_URL must name exactly one database (mysql://user:password@host:3306/database).");

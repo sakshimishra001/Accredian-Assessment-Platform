@@ -1,13 +1,11 @@
 import type { DbClient, DbTx } from "../db";
 
 /**
- * The application's database-specific SQL — four statements Prisma's query API can't express — as one
- * implementation per database. Only the SQL lives here: callers keep the business rules (validation,
+ * The application's hand-written SQL — four statements Prisma's query API can't express — for MySQL
+ * 8.4 (mysql.ts). Only the SQL lives here: callers keep the business rules (validation,
  * chunking, audit entries, events, error messages). Every value is a bound parameter.
  */
 export interface SqlDialect {
-  readonly provider: "postgresql" | "mysql";
-
   /**
    * Email outbox: atomically claim up to `limit` due rows (PENDING and due, or SENDING with an expired
    * lease), oldest first — status SENDING, lease until `leaseUntil`, attempts + 1, lastAttemptAt `now`.

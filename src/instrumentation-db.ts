@@ -1,7 +1,7 @@
 import { verifyDatabaseSession } from "./server/db-session-check";
 
 /**
- * MySQL only (imported from instrumentation.ts when DB_PROVIDER is mysql): before serving requests,
+ * Imported from instrumentation.ts at server start: before serving requests,
  * check that database sessions run READ COMMITTED in UTC. Stops the server with a clear message
  * otherwise. Messages name settings, never credentials or the connection string.
  */

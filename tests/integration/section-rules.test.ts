@@ -10,7 +10,7 @@ import { getMyAttempt, saveResponses, startOrResumeAttempt, type AttemptView, ty
 import { assignBatchToAssessment } from "@/server/services/candidates";
 import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { addPaperGroup, addPaperQuestion, addSection, createQuestionPaper } from "@/server/services/question-papers";
-import { assessmentInput, createActor, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase, shortAnswer } from "./helpers";
+import { assessmentInput, createActor, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase, shortAnswer, storedOptionIds } from "./helpers";
 
 /*
  * Section answer limits: "Attempt any N", "Attempt up to N" and "Attempt exactly N" allow at most N
@@ -124,7 +124,7 @@ async function upload(s: S, q: ExamQuestion) {
 async function stored(s: S) {
   const textOf = new Map(Object.values(s.q).map((q) => [q.assessmentQuestionId, q.text]));
   const rows = await db.attemptResponse.findMany({ where: { attemptId: s.attemptId }, select: { assessmentQuestionId: true, selectedOptionIds: true } });
-  return Object.fromEntries(rows.filter((r) => r.selectedOptionIds.length).map((r) => [textOf.get(r.assessmentQuestionId)!, r.selectedOptionIds]));
+  return Object.fromEntries(rows.filter((r) => storedOptionIds(r.selectedOptionIds).length).map((r) => [textOf.get(r.assessmentQuestionId)!, storedOptionIds(r.selectedOptionIds)]));
 }
 
 // ---------------------------------------------------------------------------

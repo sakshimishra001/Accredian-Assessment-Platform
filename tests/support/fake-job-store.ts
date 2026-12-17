@@ -26,7 +26,6 @@ export interface FakeJobRow {
 }
 
 export class FakeJobStore implements JobStore {
-  readonly provider = "postgresql" as const;
   readonly rows = new Map<string, FakeJobRow>();
   dbNow = Date.UTC(2026, 11, 7, 9, 0, 0);
   /** Every call, in order (method names) — to check what the runner did. */

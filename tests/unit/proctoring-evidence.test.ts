@@ -99,7 +99,7 @@ vi.mock("@/server/storage", async (importOriginal) => ({
   evidenceStorage: () => fakeStore,
   evidenceStorageFor: () => fakeStore,
 }));
-vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 
 const { uploadEvidence, listAttemptEvidence, getEvidence, evidenceImage, evidenceCountsByAttempt, EVIDENCE_URL_SECONDS } = await import("@/server/services/proctoring-evidence");
 const { recordPresence } = await import("@/server/services/presence");

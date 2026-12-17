@@ -11,7 +11,7 @@ import type { QuestionSnapshot } from "@/lib/questions/snapshot";
  */
 
 vi.mock("@/server/db", () => ({ db: {} }));
-vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 const { resultOf, learnerResultState } = await import("@/server/services/results");
 
 const dec = (n: number) => ({ toNumber: () => n });

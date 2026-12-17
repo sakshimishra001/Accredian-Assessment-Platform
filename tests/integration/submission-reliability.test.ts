@@ -6,12 +6,12 @@ import { db } from "@/server/db";
 import { AuditAction } from "@/server/audit";
 import { createAssessment, publishAssessmentForBatch } from "@/server/services/assessments";
 import { getMyAttempt, getMyExamOverview, saveResponses, startOrResumeAttempt, submitAttempt } from "@/server/services/attempts";
-import { assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, hoursFromNow, mcqSingle, resetDatabase, shortAnswer } from "./helpers";
+import { assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, hoursFromNow, mcqSingle, resetDatabase, shortAnswer, storedOptionIds } from "./helpers";
 import { learnerOptionToken } from "@/server/security/option-tokens";
 
 /*
  * P0: submission delays and lost answers (internal test, 24 learners). The attempt service against a
- * real PostgreSQL database: real transactions, the attempt row lock and the connection pool, with
+ * real MySQL database: real transactions, the attempt row lock and the connection pool, with
  * many learners saving and submitting at once. No confirmed answer may be lost, an attempt is
  * submitted exactly once, and nothing is written to an attempt after it is closed.
  */
@@ -66,7 +66,7 @@ describe("autosave against the database", () => {
     const rows = await db.attemptResponse.findMany({ where: { attemptId: view.attempt.id } });
     expect(rows).toHaveLength(QUESTIONS);
     // Stored as option ids; compared as the attempt's tokens the learner sent.
-    const asSent = (row: { assessmentQuestionId: string; selectedOptionIds: string[] }) => ({ ...row, selectedOptionIds: row.selectedOptionIds.map((id) => learnerOptionToken(view.attempt.id, row.assessmentQuestionId, id)) });
+    const asSent = (row: { assessmentQuestionId: string; selectedOptionIds: unknown }) => ({ ...row, selectedOptionIds: storedOptionIds(row.selectedOptionIds).map((id) => learnerOptionToken(view.attempt.id, row.assessmentQuestionId, id)) });
     for (const c of changed) expect(asSent(rows.find((x) => x.assessmentQuestionId === c.assessmentQuestionId)!)).toMatchObject({ selectedOptionIds: c.selectedOptionIds, clientSeq: 2 });
   });
 
@@ -78,7 +78,7 @@ describe("autosave against the database", () => {
     const [older] = answers(view, 0, 3);
     await Promise.all([saveResponses(learner, view.attempt.id, { responses: [newer] }, w.T), saveResponses(learner, view.attempt.id, { responses: [older] }, w.T)]);
     const row = await db.attemptResponse.findFirstOrThrow({ where: { attemptId: view.attempt.id, assessmentQuestionId: newer.assessmentQuestionId } });
-    expect({ ...row, selectedOptionIds: row.selectedOptionIds.map((id) => learnerOptionToken(view.attempt.id, row.assessmentQuestionId, id)) }).toMatchObject({ selectedOptionIds: newer.selectedOptionIds, clientSeq: 5 });
+    expect({ ...row, selectedOptionIds: storedOptionIds(row.selectedOptionIds).map((id) => learnerOptionToken(view.attempt.id, row.assessmentQuestionId, id)) }).toMatchObject({ selectedOptionIds: newer.selectedOptionIds, clientSeq: 5 });
   });
 
   it("refresh: the attempt reopens with every saved answer (and its clientSeq) and the server's remaining time", async () => {

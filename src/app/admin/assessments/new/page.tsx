@@ -23,7 +23,7 @@ function defaultWindow(now: Date) {
 
 /**
  * Assessment Builder (admin only). Active batches and every complete question paper come from
- * PostgreSQL; `?edit=<id>` continues an existing draft (or edits a scheduled assessment).
+ * the database; `?edit=<id>` continues an existing draft (or edits a scheduled assessment).
  */
 export default async function AssessmentBuilderPage({ searchParams }: PageProps<"/admin/assessments/new">) {
   const actor = await requireRole(Role.ADMIN);

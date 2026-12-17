@@ -30,7 +30,7 @@ const fakeDb = {
   proctoringEvent: { create: write("proctoringEvent") },
 };
 vi.mock("@/server/db", () => ({ db: fakeDb }));
-vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 
 const { recordPresence, leavePresence, presenceOf, presencesOf } = await import("@/server/services/presence");
 const { presenceStore } = await import("@/server/realtime/presence");

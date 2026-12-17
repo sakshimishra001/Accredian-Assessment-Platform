@@ -4,7 +4,6 @@ import { Role } from "@/generated/prisma/enums";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { activeFlagSchema, createBatchSchema, updateBatchSchema } from "@/lib/validation/academic";
 import { AuditAction, recordAudit } from "../audit";
-import { insensitive } from "../db-filters";
 import { uniqueViolation } from "./unique-constraint";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin } from "../authz";
@@ -23,7 +22,7 @@ const batchSelect = {
   course: { select: { id: true, code: true, name: true, isActive: true } },
 } satisfies Prisma.BatchSelect;
 
-/** The batch unique constraint a P2002 error is about (same names on PostgreSQL and MySQL), or null. */
+/** The batch unique constraint a P2002 error is about (MySQL index names), or null. */
 export function batchUniqueConflict(err: unknown): "code" | "name" | "unknown" | null {
   const v = uniqueViolation(err);
   if (!v) return null;
@@ -47,7 +46,7 @@ function rethrowUnique(err: unknown): never {
 /** Batch names are unique within a course (case-insensitive); codes are unique overall. */
 async function assertBatchUnique(tx: DbTx, courseId: string, values: { name?: string; code?: string | null }, exceptId?: string) {
   const not = exceptId ? { id: { not: exceptId } } : {};
-  if (values.name && (await tx.batch.count({ where: { courseId, name: insensitive({ equals: values.name }), ...not } }))) {
+  if (values.name && (await tx.batch.count({ where: { courseId, name: { equals: values.name }, ...not } }))) {
     throw new ConflictError("This course already has a batch with this name.");
   }
   if (values.code && (await tx.batch.count({ where: { code: values.code, ...not } }))) {
@@ -115,7 +114,7 @@ export async function listBatches(actor: SessionUser, filters: { courseId?: stri
     where: {
       ...(filters.courseId ? { courseId: filters.courseId } : {}),
       ...(filters.activeOnly ? { isActive: true } : {}),
-      ...(q ? { name: insensitive({ contains: q }) } : {}),
+      ...(q ? { name: { contains: q } } : {}),
     },
     orderBy: [{ isActive: "desc" }, { createdAt: "desc" }],
     select: { ...batchSelect, _count: { select: { members: true } } },

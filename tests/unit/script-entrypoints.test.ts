@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { builtFor } from "@/server/db-driver";
 
 /*
  * Startup of the compiled production scripts in the worker image: the outbox worker and the
@@ -7,13 +6,9 @@ import { builtFor } from "@/server/db-driver";
  * real entry point (it runs main() as it loads) with process.exit recorded instead of exiting.
  * The work functions (deliverPendingEmails, createAccountWithInvite) are spies: nothing is sent or
  * written. dotenv is mocked so a local .env can't fill in what a test leaves unset.
- *
- * Runs under both unit configurations: builtFor is "postgresql" under vitest.config.mts and "mysql"
- * under vitest.mysql.config.mts, so "the other provider" covers both mismatch directions.
  */
 
-const other = builtFor === "mysql" ? "postgresql" : "mysql";
-const urlFor = (provider: string) => (provider === "mysql" ? "mysql://app:secret@127.0.0.1:1/assessment" : "postgresql://app:secret@127.0.0.1:1/assessment");
+const MYSQL_URL = "mysql://app:secret@127.0.0.1:1/assessment";
 
 const EMPTY_RUN = { claimed: 0, sent: 0, notDelivered: 0, retrying: 0, failed: 0, handedBack: 0, leaseLost: 0 };
 type Deliver = (options?: { signal?: AbortSignal }) => Promise<typeof EMPTY_RUN>;
@@ -54,7 +49,6 @@ beforeEach(() => {
   vi.doMock("@/server/services/staff", () => ({ createAccountWithInvite: createAccount }));
   vi.doMock("@/server/db-session-check", () => ({ verifyDatabaseSession: sessionCheck }));
   vi.stubEnv("DATABASE_URL", undefined);
-  vi.stubEnv("DB_PROVIDER", undefined);
   vi.stubEnv("OUTBOX_POLL_SECONDS", undefined);
 });
 
@@ -101,38 +95,25 @@ function expectNoWork() {
 }
 
 describe.each(Object.keys(SCRIPTS) as (keyof typeof SCRIPTS)[])("%s startup", (script) => {
-  it("invalid DB_PROVIDER: exit 1 with one concise message; nothing runs", async () => {
-    vi.stubEnv("DB_PROVIDER", "oracle");
-    vi.stubEnv("DATABASE_URL", urlFor(builtFor));
-    expect(await run(script)).toBe(1);
-    expectConciseFailure('DB_PROVIDER: must be one of postgresql, mysql (got "oracle")');
-    expect(errors.join("\n").match(/must be one of/g)).toHaveLength(1);
-    expectNoWork();
-  });
-
   it("missing DATABASE_URL: exit 1 with the reason; nothing runs", async () => {
-    vi.stubEnv("DB_PROVIDER", builtFor);
     expect(await run(script)).toBe(1);
     expectConciseFailure("DATABASE_URL is required");
     expectNoWork();
   });
 
-  it(`DB_PROVIDER for another build (${other} on a ${builtFor} build): exit 1 before the database is contacted`, async () => {
-    vi.stubEnv("DB_PROVIDER", other);
-    vi.stubEnv("DATABASE_URL", urlFor(other));
+  it("a PostgreSQL DATABASE_URL: exit 1 before the database is contacted, credentials not shown", async () => {
+    vi.stubEnv("DATABASE_URL", "postgresql://app:secret@127.0.0.1:1/assessment");
     expect(await run(script)).toBe(1);
-    expectConciseFailure(`DB_PROVIDER="${other}", but this build of the application is for ${builtFor}`);
+    expectConciseFailure("DATABASE_URL must be a mysql:// connection string");
+    expect(errors.join("\n")).not.toContain("secret");
     expectNoWork();
   });
 
-  it(`valid ${builtFor} configuration: selects the ${builtFor} client, checks the session, then does its work`, async () => {
-    vi.stubEnv("DB_PROVIDER", builtFor);
-    vi.stubEnv("DATABASE_URL", urlFor(builtFor));
+  it("valid configuration: checks the MySQL session, then does its work", async () => {
+    vi.stubEnv("DATABASE_URL", MYSQL_URL);
     expect(await run(script)).toBe(0);
     expect(errors).toEqual([]);
     expect(sessionCheck).toHaveBeenCalledTimes(1);
-    const { databaseProvider } = await import("@/server/db");
-    expect(databaseProvider).toBe(builtFor);
     if (script === "outbox worker") {
       expect(deliver).toHaveBeenCalledTimes(1);
       expect(createAccount).not.toHaveBeenCalled();
@@ -148,14 +129,12 @@ describe("module loading has no database side effects", () => {
   it("loading the database client and the modules the scripts use opens no connection", async () => {
     vi.doUnmock("@/server/email/outbox");
     vi.doUnmock("@/server/services/staff");
-    vi.stubEnv("DB_PROVIDER", builtFor);
-    vi.stubEnv("DATABASE_URL", urlFor(builtFor));
+    vi.stubEnv("DATABASE_URL", MYSQL_URL);
     const connect = vi.fn(async () => {
       throw new Error("no connection expected while modules load");
     });
     vi.doMock("@/server/db-driver", () => ({
-      builtFor,
-      createDriverAdapter: () => ({ provider: builtFor === "mysql" ? "mysql" : "postgres", adapterName: "test-recorder", connect }),
+      createDriverAdapter: () => ({ provider: "mysql", adapterName: "test-recorder", connect }),
     }));
     try {
       const { db } = await import("@/server/db");
@@ -178,8 +157,7 @@ describe("outbox worker: OUTBOX_POLL_SECONDS", () => {
     ["continuous", []],
   ] as const)("%s mode", (_mode, argv) => {
     it.each(["abc", "", "Infinity", "4", "0", "-30", "86401"])("invalid %j: exit 1 before the database client is created; nothing runs", async (raw) => {
-      vi.stubEnv("DB_PROVIDER", builtFor);
-      vi.stubEnv("DATABASE_URL", urlFor(builtFor));
+      vi.stubEnv("DATABASE_URL", MYSQL_URL);
       vi.stubEnv("OUTBOX_POLL_SECONDS", raw);
       expect(await run("outbox worker", argv)).toBe(1);
       expectConciseFailure("OUTBOX_POLL_SECONDS must be a number of seconds from 5 to 86400");
@@ -191,7 +169,7 @@ describe("outbox worker: OUTBOX_POLL_SECONDS", () => {
   });
 
   it("the interval is checked before the rest of the configuration", async () => {
-    vi.stubEnv("OUTBOX_POLL_SECONDS", "abc"); // and no DATABASE_URL / DB_PROVIDER at all
+    vi.stubEnv("OUTBOX_POLL_SECONDS", "abc"); // and no DATABASE_URL at all
     expect(await run("outbox worker")).toBe(1);
     expectConciseFailure("OUTBOX_POLL_SECONDS must be");
     expect(errors.join("\n")).not.toContain("DATABASE_URL");
@@ -199,8 +177,7 @@ describe("outbox worker: OUTBOX_POLL_SECONDS", () => {
   });
 
   it("a valid explicit value is accepted (one --once pass)", async () => {
-    vi.stubEnv("DB_PROVIDER", builtFor);
-    vi.stubEnv("DATABASE_URL", urlFor(builtFor));
+    vi.stubEnv("DATABASE_URL", MYSQL_URL);
     vi.stubEnv("OUTBOX_POLL_SECONDS", "5");
     expect(await run("outbox worker")).toBe(0);
     expect(errors).toEqual([]);
@@ -213,10 +190,9 @@ describe("outbox worker: SIGTERM / SIGINT and database disconnection", () => {
 
   /** Valid configuration, with the database client replaced by one whose $disconnect is recorded. */
   function validOutbox() {
-    vi.stubEnv("DB_PROVIDER", builtFor);
-    vi.stubEnv("DATABASE_URL", urlFor(builtFor));
+    vi.stubEnv("DATABASE_URL", MYSQL_URL);
     disconnect.mockClear();
-    vi.doMock("@/server/db", () => ({ db: { $disconnect: disconnect }, databaseProvider: builtFor }));
+    vi.doMock("@/server/db", () => ({ db: { $disconnect: disconnect } }));
   }
 
   /** A pass that stays "sending" until released, recording the signal it was given. */

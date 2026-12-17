@@ -41,7 +41,7 @@ const fakeDb = {
 };
 
 vi.mock("@/server/db", () => ({ db: fakeDb }));
-vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // the provider under test (tests/support/test-database-env.ts)
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 
 const { getMyAttemptClock, FOCUS_TERMINATION_REASON, PROCTORING_TERMINATION_REASON } = await import("@/server/services/attempts");
 const learner = { id: "lina", email: "lina@example.com", name: "Lina", role: "LEARNER" as const };

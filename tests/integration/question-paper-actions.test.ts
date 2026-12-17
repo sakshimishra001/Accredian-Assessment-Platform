@@ -12,7 +12,7 @@ import { assessmentInput, createCourse, createUser, mcqSingle, resetDatabase, sh
 
 /*
  * The Question Paper screens' server actions, end to end against assessment_test: session + role
- * check, the domain service, PostgreSQL, and the paths revalidated for the server pages.
+ * check, the domain service, the database, and the paths revalidated for the server pages.
  */
 
 // --- Next.js request APIs: a cookie jar holding the signed-in user's session ----------------
@@ -94,7 +94,7 @@ async function buildViaActions(paperId: string) {
 describe("creating and editing a paper", () => {
   beforeEach(() => signInAs(Role.ADMIN));
 
-  it("creates a DRAFT paper in PostgreSQL and refreshes the library", async () => {
+  it("creates a DRAFT paper in the database and refreshes the library", async () => {
     const course = await createCourse();
     const id = await newPaper(course.id);
     expect(await db.questionPaper.findUniqueOrThrow({ where: { id } })).toMatchObject({

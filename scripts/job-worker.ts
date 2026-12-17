@@ -7,8 +7,7 @@
  *   npm run jobs:start -- --until-idle    — one scheduling pass, run what is due, then exit
  *   npm run jobs:work [-- --until-idle]   — development: from source (tsx)
  *
- * Environment: the web app's (validated the same way at start), in particular DB_PROVIDER — which must
- * match the build — and DATABASE_URL. With REDIS_DRIVER=upstash, live dashboard updates reach the web
+ * Environment: the web app's (validated the same way at start), in particular DATABASE_URL. With REDIS_DRIVER=upstash, live dashboard updates reach the web
  * servers; without it they rely on the dashboards' polling.
  *
  * Signals: the first SIGTERM/SIGINT stops scheduling and claiming at once and gives running jobs the
@@ -21,19 +20,19 @@ import { installShutdownSignals, logJobEvent } from "../src/server/jobs/runner";
 const untilIdle = process.argv.includes("--until-idle");
 
 async function main() {
-  // Loaded here, not at the top: the configuration modules validate as they load (e.g. an invalid
-  // DB_PROVIDER), and that must end in the one-line message below, not an uncaught stack trace.
+  // Loaded here, not at the top: the configuration modules validate as they load, and that must
+  // end in the one-line message below, not an uncaught stack trace.
   const [{ env }, { verifyDatabaseSession }] = await Promise.all([import("../src/server/env"), import("../src/server/db-session-check")]);
   env(); // fail fast on a misconfigured environment (before the database client is created)
-  await import("../src/server/db"); // refuses a DB_PROVIDER this build isn't for (creates the client; no connection yet)
-  await verifyDatabaseSession(); // MySQL: sessions must run READ COMMITTED in UTC (no-op for PostgreSQL)
-  const [{ db, databaseProvider }, { createJobStore }, { JobWorker }] = await Promise.all([
+  await import("../src/server/db"); // creates the client (no connection yet)
+  await verifyDatabaseSession(); // sessions must run READ COMMITTED in UTC
+  const [{ db }, { createJobStore }, { JobWorker }] = await Promise.all([
     import("../src/server/db"),
     import("../src/server/jobs/store"),
     import("../src/server/jobs/worker"),
   ]);
-  const worker = new JobWorker({ store: createJobStore(db, databaseProvider) });
-  logJobEvent({ evt: "worker.config", workerId: worker.runner.workerId, provider: databaseProvider, types: worker.types, mode: untilIdle ? "until-idle" : "continuous" });
+  const worker = new JobWorker({ store: createJobStore(db) });
+  logJobEvent({ evt: "worker.config", workerId: worker.runner.workerId, provider: "mysql", types: worker.types, mode: untilIdle ? "until-idle" : "continuous" });
 
   let exitCode = 0;
   const finished = new Promise<void>((resolve) => {

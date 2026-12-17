@@ -2,6 +2,7 @@
 
 > Part of the [Architecture Review](EXECUTIVE_ARCHITECTURE_PROPOSAL.md). Audit date: 2026-11-19.
 > Repository state audited: `main` at commit `eedafa7` **plus uncommitted working-tree changes** (listed in §11).
+> **Superseded database description (2026-12-17):** this audit describes the PostgreSQL/Supabase database of 2026-11-19. The application now uses MySQL 8.4 only (Prisma with `@prisma/adapter-mariadb`; `docker/compose.mysql.yml` for local development); PostgreSQL, `pg`, `@prisma/adapter-pg` and `docker-compose.yml` were removed in Stage 2. Supabase Storage is still in use. See `docs/implementation/mysql/CLIENT_TOOLING.md`.
 > Evidence labels used throughout: **[Verified]** = read in the repository; **[Historical]** = reported from earlier tests/incidents, not re-measured; **[Assumption]**; **[Open question]** = needs confirmation from the infrastructure owner.
 
 ---
