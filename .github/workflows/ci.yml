@@ -84,6 +84,15 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: First connection with the app's driver (diagnostic; shows the real error if the suite can't start)
+        continue-on-error: true
+        run: |
+          node -e '
+            const mariadb = require("mariadb");
+            mariadb.createConnection({ host: "127.0.0.1", port: 3310, user: "ci", password: "ci-only", database: "assessment_test", connectTimeout: 10000 })
+              .then(async (c) => { console.log("connected:", (await c.query("SELECT VERSION() AS v"))[0].v); await c.end(); })
+              .catch((e) => { console.error("connect failed:", e.code, e.errno, e.sqlState, e.message); process.exit(1); });
+          '
       - name: Integration suites (includes the 50/80/100/200-learner burst tests)
         run: npm run test:integration
 
