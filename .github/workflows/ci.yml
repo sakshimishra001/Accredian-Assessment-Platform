@@ -84,14 +84,16 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - name: First connection with the app's driver (diagnostic; shows the real error if the suite can't start)
-        continue-on-error: true
+      # MySQL 8.4 (caching_sha2_password) refuses an unencrypted first login of a user until that user has
+      # logged in once over TLS (or the client fetches the server's RSA key). The app connects without TLS
+      # here, so log in once over the container's self-signed TLS to fill the server's password cache.
+      - name: Warm MySQL's password cache (one TLS login)
         run: |
           node -e '
             const mariadb = require("mariadb");
-            mariadb.createConnection({ host: "127.0.0.1", port: 3310, user: "ci", password: "ci-only", database: "assessment_test", connectTimeout: 10000 })
-              .then(async (c) => { console.log("connected:", (await c.query("SELECT VERSION() AS v"))[0].v); await c.end(); })
-              .catch((e) => { console.error("connect failed:", e.code, e.errno, e.sqlState, e.message); process.exit(1); });
+            mariadb.createConnection({ host: "127.0.0.1", port: 3310, user: "ci", password: "ci-only", database: "assessment_test", connectTimeout: 10000, ssl: { rejectUnauthorized: false } })
+              .then(async (c) => { console.log("TLS login OK:", (await c.query("SELECT VERSION() AS v"))[0].v); await c.end(); })
+              .catch((e) => { console.error("TLS login failed:", e.code, e.message); process.exit(1); });
           '
       - name: Integration suites (includes the 50/80/100/200-learner burst tests)
         run: npm run test:integration

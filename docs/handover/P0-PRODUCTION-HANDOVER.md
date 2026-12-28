@@ -463,7 +463,12 @@ If Upstash fails, each instance falls back to its own memory, with a 500 ms time
 | `tests/unit/error-report.test.ts` (9), `tests/unit/request-limits.test.ts` (6), `answer-sync` (exam client retries 429) | Pass |
 | Full unit suite | **1,495/1,495 passed** (82 files) |
 | typecheck, lint, build | Pass (2 baseline lint warnings; only the known Edge `process.exit` build warning) |
-| CI on GitHub | **Pending push** |
+| CI on GitHub | Pushed. Quality job and outbox MySQL suite **pass**; integration suite blocked at login (see below), fixed in CI |
+
+### Found by CI: MySQL 8.4 login without TLS (check on staging)
+MySQL 8.4 accounts use `caching_sha2_password`. Over an **unencrypted** connection the server accepts a user's password only after that user has logged in once over TLS since the server started; otherwise the driver fails with `ER_CANNOT_RETRIEVE_RSA_KEY`. The app connects with `MYSQL_TLS=off` (the default), so on a freshly started server its first login can fail. CI now logs in once over TLS before the integration suite.
+
+On staging, **restart Cloud SQL and check that web and worker reconnect without any other login first** (the Auth Proxy normally makes the server treat the connection as encrypted, so it should work, but this is unproven). If it fails, the fix is `MYSQL_TLS=verify` on a direct private-IP connection, or a decision to allow public-key retrieval over the local proxy hop. Don't change the driver setting without that test.
 
 ### Not changed (decision for the owner)
 Production still **accepts** `EMAIL_PROVIDER=outbox` (no email sent) and `MALWARE_SCANNER=none` (no scanning), so staging can start before the relay and clamd exist. Before real learners, set `smtp` and `clamav`. If you want, production can be made to refuse the unsafe values.
