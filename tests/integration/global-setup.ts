@@ -11,8 +11,14 @@ import { getTestDatabaseUrl } from "./test-database";
  * other data, such as the worker test, rely on it).
  */
 export default function setup(): Promise<void> {
-  // The URL guard throws synchronously, before anything runs.
-  const url = getTestDatabaseUrl();
+  // The URL guard throws synchronously, before anything runs (printed first, for the reason below).
+  let url: string;
+  try {
+    url = getTestDatabaseUrl();
+  } catch (error) {
+    console.error(`Integration global setup refused: ${String((error as { message?: unknown })?.message ?? error)}`);
+    throw error;
+  }
   // Vitest 5's module runner rewrites stack traces in global setup and crashes on any error created
   // there ("code.charCodeAt is not a function"), hiding the real one. Use Node's own stack formatting
   // while the setup runs, then put the runner's back.

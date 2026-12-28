@@ -75,8 +75,10 @@ jobs:
           --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci-root-only"
           --health-interval=5s --health-timeout=5s --health-retries=30
     env:
+      # DATABASE_URL is deliberately NOT set: the test guard refuses to run when it names the same
+      # database as MYSQL_TEST_DATABASE_URL (it protects an app database from being emptied);
+      # tests/integration/env-setup.ts points the app at the test database itself.
       MYSQL_TEST_DATABASE_URL: mysql://ci:ci-only@127.0.0.1:3310/assessment_test
-      DATABASE_URL: mysql://ci:ci-only@127.0.0.1:3310/assessment_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
