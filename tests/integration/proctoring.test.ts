@@ -11,7 +11,7 @@ import { FOCUS_TERMINATION_REASON, getMyExamOverview, PROCTORING_TERMINATION_REA
 import { assignBatchToAssessment, assignExaminer, listCandidates } from "@/server/services/candidates";
 import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { listAttemptProctoringEvents } from "@/server/services/proctoring";
-import { assessmentInput, createActor, createReadyPaper, createAssessmentRow, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase } from "./helpers";
+import { TEST_CONSENT, assessmentInput, createActor, createReadyPaper, createAssessmentRow, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase } from "./helpers";
 
 /*
  * Proctoring V1 step 1: configuration, the append-only event log and enforcement — built on the C3
@@ -44,7 +44,7 @@ async function scenario(settings: Record<string, unknown> = {}) {
     const r = await authenticateExamCredential(issued[i].learner.email, issued[i].code, {}, T);
     if (!r.ok) throw new Error(r.reason);
     const user = (await validateSessionToken(r.token, T))!;
-    const view = await startOrResumeAttempt(user, T);
+    const view = await startOrResumeAttempt(user, T, TEST_CONSENT);
     return { user, attemptId: view.attempt.id, view, mcq: view.sections.flatMap((s) => s.items as ExamQuestion[])[0] };
   }
   return { admin, assessment, T, start };

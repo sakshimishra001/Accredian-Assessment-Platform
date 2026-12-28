@@ -45,6 +45,16 @@ export const ASSESSMENT_TIME_SWEEP: Readonly<RecurringJob> = {
   maxAttempts: tickJobPolicy(ASSESSMENT_TIME_SWEEP_PERIOD_MS).maxAttempts,
 };
 
+/** Proctoring snapshot retention (handler: jobs/handlers/proctoring-evidence-purge.ts), every 15 minutes. */
+export const PROCTORING_EVIDENCE_PURGE_TYPE = "proctoring.evidence_purge";
+export const PROCTORING_EVIDENCE_PURGE_PERIOD_MS = 15 * 60_000;
+
+export const PROCTORING_EVIDENCE_PURGE: Readonly<RecurringJob> = {
+  type: PROCTORING_EVIDENCE_PURGE_TYPE,
+  periodMs: PROCTORING_EVIDENCE_PURGE_PERIOD_MS,
+  maxAttempts: tickJobPolicy(PROCTORING_EVIDENCE_PURGE_PERIOD_MS).maxAttempts,
+};
+
 const MIN_PERIOD_MS = 1_000;
 const MAX_PERIOD_MS = 3_600_000;
 

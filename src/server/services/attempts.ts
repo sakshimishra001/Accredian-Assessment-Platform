@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { emitMonitoringEvent, retryableTransaction, transaction } from "../realtime/publish";
+import { PROCTORING_NOTICE_VERSION } from "@/lib/proctoring/privacy-notice";
 import { Prisma } from "@/generated/prisma/client";
 import { AssessmentStatus, AssessmentTimingMode, AttemptStatus, EvaluationStatus, FocusViolationAction, ProctoringEventType, QuestionType, ResponseType, Role, UserStatus, type SectionAttemptRule } from "@/generated/prisma/enums";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError, type FieldErrors } from "@/lib/errors";
@@ -603,19 +604,39 @@ type Outcome<T> = { ok: true; value: T } | { ok: false; error: string };
  * a valid credential for this assessment, and attempts remaining. Concurrent calls are serialised
  * on the candidate row; the unique (candidate, attempt number) pair is the final guard.
  */
-export async function startOrResumeAttempt(actor: SessionUser, now: Date = new Date()): Promise<AttemptView> {
+export async function startOrResumeAttempt(actor: SessionUser, now: Date = new Date(), consent: ProctoringConsentInput | null = null): Promise<AttemptView> {
   assertExamSession(actor);
   await syncTimeBasedStatuses(now, actor.assessmentId);
   try {
-    return await startOnce(actor, now);
+    return await startOnce(actor, now, consent);
   } catch (err) {
     // Lost a race to create the same attempt number: the winner's attempt is now in progress.
-    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") return startOnce(actor, now);
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") return startOnce(actor, now, consent);
     throw err;
   }
 }
 
-async function startOnce(actor: SessionUser & { assessmentId: string }, now: Date): Promise<AttemptView> {
+/** The learner's agreement to the proctoring notice, as given with Start (WP7). */
+export interface ProctoringConsentInput {
+  /** The PROCTORING_NOTICE_VERSION the learner was shown. */
+  noticeVersion: string;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}
+
+/** Shown when a proctored exam is started without agreeing to the current notice. */
+export const CONSENT_REQUIRED = "This exam is proctored. Please read the privacy notice and agree to it before starting. If you don’t agree, contact your exam coordinator.";
+export const CONSENT_OUTDATED = "The privacy notice has changed since this page was opened. Please reload the page, read it again and agree before starting.";
+
+/** Why a new attempt can't start for lack of consent, or null when it may (WP7). */
+export function consentProblem(proctored: boolean, consent: ProctoringConsentInput | null): string | null {
+  if (!proctored) return null;
+  if (!consent) return CONSENT_REQUIRED;
+  if (consent.noticeVersion !== PROCTORING_NOTICE_VERSION) return CONSENT_OUTDATED;
+  return null;
+}
+
+async function startOnce(actor: SessionUser & { assessmentId: string }, now: Date, consent: ProctoringConsentInput | null): Promise<AttemptView> {
   const outcome = await retryableTransaction("attempt.start", async (tx): Promise<Outcome<string>> => {
     // Serialise start/resume for this candidate: lock the candidate row as the transaction's first
     // statement, before reading anything, so every read below sees what an earlier start or resume
@@ -633,7 +654,7 @@ async function startOnce(actor: SessionUser & { assessmentId: string }, now: Dat
 
     const assessment = await tx.assessment.findUniqueOrThrow({
       where: { id: actor.assessmentId },
-      select: { status: true, startAt: true, endAt: true, durationMinutes: true, timingMode: true, maxAttempts: true, allowResume: true, batchExtensionSeconds: true },
+      select: { status: true, startAt: true, endAt: true, durationMinutes: true, timingMode: true, maxAttempts: true, allowResume: true, batchExtensionSeconds: true, proctoringEnabled: true },
     });
 
     // The running attempt, locked and read after the lock: a submit, termination, extension or End now
@@ -665,6 +686,10 @@ async function startOnce(actor: SessionUser & { assessmentId: string }, now: Dat
     if (used >= assessment.maxAttempts) {
       return { ok: false, error: assessment.maxAttempts === 1 ? "You have already taken this assessment." : `You have used all ${assessment.maxAttempts} attempts.` };
     }
+    // A proctored attempt starts only with recorded agreement to the current privacy notice (WP7).
+    // Resuming a running attempt (above) needs none: it was given when that attempt started.
+    const consentError = consentProblem(assessment.proctoringEnabled, consent);
+    if (consentError) return { ok: false, error: consentError };
 
     // A batch-wide extension granted before this start applies to this attempt too.
     const initial = initialDeadline(now, assessment);
@@ -683,6 +708,20 @@ async function startOnce(actor: SessionUser & { assessmentId: string }, now: Dat
       },
       select: { id: true, attemptNumber: true, deadlineAt: true },
     });
+    if (assessment.proctoringEnabled && consent) {
+      // Same transaction as the attempt: no proctored attempt can exist without its consent record.
+      await tx.proctoringConsent.create({
+        data: {
+          learnerId: actor.id,
+          assessmentId: actor.assessmentId,
+          attemptId: attempt.id,
+          noticeVersion: consent.noticeVersion,
+          consentedAt: now,
+          ipAddress: consent.ipAddress ?? null,
+          userAgent: consent.userAgent ? consent.userAgent.slice(0, 512) : null,
+        },
+      });
+    }
     emitMonitoringEvent("ATTEMPT_STARTED", actor.assessmentId, attempt.id, now);
     await recordAudit(
       {
@@ -927,6 +966,8 @@ export async function getMyExamOverview(actor: SessionUser, now: Date = new Date
         camera: learnerCameraConfig(assessment),
         /** Screen monitoring (phase 7): the learner shares their screen to start; periodic snapshots. */
         screen: learnerScreenConfig(assessment),
+        /** Proctored (WP7): the learner must agree to the privacy notice before starting. */
+        proctored: assessment.proctoringEnabled,
       },
       sections: sections.map((sec) => ({
         id: sec.id,

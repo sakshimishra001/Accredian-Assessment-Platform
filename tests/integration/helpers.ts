@@ -6,8 +6,12 @@ import { db } from "@/server/db";
 import { resetLoginThrottle } from "@/server/security/login-throttle";
 import { resetRecentlyRecorded } from "@/server/security/recent";
 import { addPaperQuestion, addSection, createQuestionPaper } from "@/server/services/question-papers";
+import { PROCTORING_NOTICE_VERSION } from "@/lib/proctoring/privacy-notice";
 
 export const TEST_PASSWORD = "correct-horse-battery";
+
+/** Agreement to the current proctoring notice, for starting proctored attempts in tests (WP7). */
+export const TEST_CONSENT = { noticeVersion: PROCTORING_NOTICE_VERSION, ipAddress: null, userAgent: "integration-test" };
 
 /** A Prisma filter on one top-level key of a JSON column (MySQL JSON path "$.key"). */
 export function jsonKeyEquals(key: string, equals: unknown): never {

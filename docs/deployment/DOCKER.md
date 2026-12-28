@@ -71,6 +71,7 @@ Give the `web` and `worker` containers the **same** environment. Both validate i
 | `DB_POOL_MAX` | no (5) | Connections per container. Size it so (web instances + worker instances) × `DB_POOL_MAX` stays below the server's `max_connections`. |
 | `DB_TX_MAX_WAIT_MS` | no (10000) | How long a transaction waits for a free pooled connection before the request is answered "busy" (1000–10000). Prisma's own default of 2 s made exam start and submit fail when 80+ learners acted in the same second. |
 | `DB_TX_TIMEOUT_MS` | no (10000) | Longest an interactive transaction may run, unless the code sets its own (1000–120000). |
+| `EVIDENCE_RETENTION_HOURS` | no (24) | Proctoring snapshots (camera/screen images) are deleted this many hours after their attempt ended, by the job worker every 15 minutes (1–8760). Set on the **worker**. |
 | `APP_URL` | **yes** | Public `https://` address, e.g. `https://assessments.example.org`. Used in links and for request-origin checks. |
 | `TRUST_PROXY` | **yes** | `true` only behind a proxy or load balancer that adds `X-Forwarded-For`. The client IP (used for login throttling and audit records) is then the entry `TRUST_PROXY_HOPS` positions from the **right** of that header: the address our own outermost proxy saw. Client-supplied entries to its left are ignored, so a forged header can't change the recorded IP. |
 | `TRUST_PROXY_HOPS` | no (1) | Number of proxies that append to `X-Forwarded-For`, 1–10. `1`: Cloud Run's own front end (default `*.run.app` URL or Cloud Run domain mapping). `2`: an external Application Load Balancer in front of Cloud Run, which appends the client address and its own. **Confirm on staging** (send a request with a fake `X-Forwarded-For: 1.2.3.4` and check that the audit log records your real address). |
@@ -164,6 +165,7 @@ docker run -d --name assessment-worker --env-file /secure/path/app.env \
 ```
 
 - **Separate service:** a separate container from the web server. It does not serve HTTP. It sweeps assessment times every 30 seconds: opening and ending assessments, and auto-submitting attempts whose deadline has passed. Without it, that work happens only when someone opens a page.
+- **Snapshot retention (WP7):** every 15 minutes it also deletes proctoring snapshots of attempts that ended more than `EVIDENCE_RETENTION_HOURS` (24) ago: image first, then row. **Without the worker, snapshots are never deleted.** The worker needs the same evidence storage settings as the web app (`STORAGE_DRIVER`, `STORAGE_READ_DRIVERS` and the bucket/credentials) to delete them. Log lines: `proctoring.evidence_purge` (counts) and `proctoring.evidence_purge_failed` (one snapshot that couldn't be deleted; it is retried next run). Alert if `failed` stays above 0 for an hour.
 - **Replicas:** one replica is enough. More are safe, because each job is claimed by one worker.
 - **Health:** the worker has no health endpoint. Judge it by:
   - **Startup failure:** the process exits with code 1 and prints the reason (bad configuration, database unreachable, wrong session settings). Use a restart policy such as `--restart unless-stopped` and alert on restart loops.

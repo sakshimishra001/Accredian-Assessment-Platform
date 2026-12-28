@@ -14,6 +14,8 @@ import { formatDateTime, formatDuration } from "@/prototype/lib/format";
 import { useToast } from "@/prototype/toast";
 import { startAfterFullscreen } from "@/lib/proctoring/fullscreen-monitor";
 import { retryWhileBusy } from "@/lib/learner/busy-retry";
+import { PROCTORING_NOTICE_VERSION } from "@/lib/proctoring/privacy-notice";
+import { ProctoringNoticeText } from "@/components/privacy/proctoring-notice";
 import { startAttemptAction } from "@/server/actions/attempts";
 import { CameraRequirement, liveCameraStream, useCameraLease } from "./camera";
 import { liveScreenStream, ScreenRequirement, useScreenLease } from "./screen";
@@ -32,6 +34,9 @@ export function ExamIntro({ overview, blocked }: { overview: ExamOverview; /** W
   const router = useRouter();
   const toast = useToast();
   const [agreed, setAgreed] = useState(false);
+  // Proctored exams (WP7): agreement to the privacy notice is needed to start a new attempt (not to resume).
+  const needsConsent = !!overview.assessment.proctored && !overview.inProgressAttemptId;
+  const [consented, setConsented] = useState(false);
   const [error, setError] = useState<string | null>(blocked ?? null);
   const [pending, startTransition] = useTransition();
   const supported = useFullscreenSupported();
@@ -65,7 +70,7 @@ export function ExamIntro({ overview, blocked }: { overview: ExamOverview; /** W
     startTransition(async () => {
       // A busy server (many learners starting at once) is retried automatically; starting is idempotent.
       const attempt = await startAfterFullscreen(fullscreen, () =>
-        retryWhileBusy(() => startAttemptAction(a.id), { onRetry: () => setError("Many learners are starting at the same time. Retrying automatically…") }),
+        retryWhileBusy(() => startAttemptAction(a.id, needsConsent && consented ? PROCTORING_NOTICE_VERSION : null), { onRetry: () => setError("Many learners are starting at the same time. Retrying automatically…") }),
       );
       if (!attempt.started) {
         setError(attempt.reason === "unsupported" ? FULLSCREEN_UNSUPPORTED : FULLSCREEN_DENIED);
@@ -180,6 +185,27 @@ export function ExamIntro({ overview, blocked }: { overview: ExamOverview; /** W
           </div>
         ) : null}
 
+        {needsConsent && overview.canStart ? (
+          <div className="rounded-lg border bg-card p-5">
+            <h2 className="mb-3 text-sm font-semibold">Proctoring and your privacy</h2>
+            <ProctoringNoticeText />
+            <label className="mt-5 flex items-center gap-2 text-sm">
+              <Checkbox checked={consented} onCheckedChange={(v) => setConsented(Boolean(v))} />
+              I have read the privacy notice and agree to proctoring for this exam.
+            </label>
+            <button
+              type="button"
+              className="mt-3 text-sm text-muted-foreground underline underline-offset-2 hover:text-foreground"
+              onClick={() => {
+                setConsented(false);
+                setError("You chose not to agree to proctoring, so you can’t take this exam. Please contact your exam coordinator to discuss alternatives.");
+              }}
+            >
+              I don’t agree
+            </button>
+          </div>
+        ) : null}
+
         {a.fullscreen && (overview.canStart || overview.inProgressAttemptId) ? <FullscreenRequirement action={a.fullscreen.action} maxViolations={a.fullscreen.maxViolations} /> : null}
         {a.camera && showStart ? (
           <CameraRequirement
@@ -214,7 +240,7 @@ export function ExamIntro({ overview, blocked }: { overview: ExamOverview; /** W
           <div className="flex flex-wrap items-center justify-end gap-3">
             {a.camera && !cameraReady ? <span className="text-sm text-muted-foreground">{a.camera.faceDetection ? "Pass the camera and face check above to start." : "Pass the camera check above to start."}</span> : null}
             {a.screen && !screenReady && (!a.camera || cameraReady) ? <span className="text-sm text-muted-foreground">Share your entire screen above to start.</span> : null}
-            <Button size="lg" className="h-10 px-5" disabled={!agreed || pending || (!!a.camera && !cameraReady) || (!!a.screen && !screenReady)} onClick={start}>
+            <Button size="lg" className="h-10 px-5" disabled={!agreed || (needsConsent && !consented) || pending || (!!a.camera && !cameraReady) || (!!a.screen && !screenReady)} onClick={start}>
               {pending
                 ? "Starting…"
                 : a.fullscreen

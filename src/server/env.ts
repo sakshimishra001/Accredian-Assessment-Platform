@@ -38,6 +38,11 @@ const envSchema = z.object({
    */
   DB_POOL_MAX: z.coerce.number().int().min(1).max(50).default(5),
   /**
+   * Proctoring snapshots are deleted this many hours after their attempt ended (WP7; the job worker
+   * checks every 15 minutes). Default 24. Violation events and proctor notes are not affected.
+   */
+  EVIDENCE_RETENTION_HOURS: z.coerce.number().int().min(1).max(8760).default(24),
+  /**
    * How long a transaction may wait for a free pooled connection before failing (Prisma's maxWait;
    * its own default is 2 s). At an exam's start or end bell many learners queue for the few pooled
    * connections; waiting up to this long lets the queue drain instead of failing requests. At most

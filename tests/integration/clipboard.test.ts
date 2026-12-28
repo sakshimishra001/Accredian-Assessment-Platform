@@ -21,7 +21,7 @@ import {
 } from "@/server/services/attempts";
 import { assignBatchToAssessment } from "@/server/services/candidates";
 import { issueExamCredentials } from "@/server/services/exam-credentials";
-import { assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase } from "./helpers";
+import { TEST_CONSENT, assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase } from "./helpers";
 
 /*
  * Proctoring V1 step 3 — clipboard monitoring, server side: copy / cut / paste reports go through the
@@ -57,7 +57,7 @@ async function scenario(settings: Record<string, unknown> = {}) {
   }
   async function start(i = 0) {
     const user = await login(i);
-    const view = await startOrResumeAttempt(user, T);
+    const view = await startOrResumeAttempt(user, T, TEST_CONSENT);
     return { user, attemptId: view.attempt.id, view, mcq: view.sections.flatMap((s) => s.items as ExamQuestion[])[0] };
   }
   return { admin, assessment, T, login, start };

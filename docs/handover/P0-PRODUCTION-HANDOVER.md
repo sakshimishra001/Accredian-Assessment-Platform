@@ -22,7 +22,7 @@ Environment variables are listed by **name only**. Never commit values.
 | WP4 | Malware scanning | **Done locally** (A, fake clamd); real ClamAV pending (B) | ClamAV service on GCP |
 | WP5 | Shared state (Upstash) | _not started_ | Upstash databases, vendor approval |
 | WP6 | Capacity for 200 learners | **Code done**; burst tests **pending (DB)** | Cloud load test at 200, Cloud SQL sizing |
-| WP7 | Proctoring privacy | _not started_ | GCS lifecycle rule, legal text |
+| WP7 | Proctoring privacy | **Code done** (A); migration and DB tests **pending (DB)** | Apply migration, legal notice text, data-request owner, GCS lifecycle backstop |
 | WP8 | Operations | _not started_ | Backups/PITR, monitoring, alerts |
 
 ---
@@ -290,6 +290,74 @@ Each start or submit holds one of the process's 5 pooled connections for about 0
 
 ---
 
+## WP7: Proctoring privacy (consent, 24-hour snapshot deletion, data requests)
+
+**Status:** code done (A). The new table's migration was **written but not applied**. Database tests are **pending (DB)**. The notice text is a **draft** awaiting legal (C).
+
+**Decisions applied:**
+- learner who declines can't take the exam;
+- snapshots deleted 24 h after the attempt ends;
+- **snapshots only** are purged; violation events, logs and proctor notes are kept (28 Dec 2026);
+- data requests handled manually by runbook.
+
+### Implemented
+- **Consent before a proctored start:**
+  - The exam intro page of any assessment with proctoring on shows the privacy notice and an "I agree" checkbox. Start stays disabled until it is ticked.
+  - "I don't agree" explains that the learner can't take the exam and should contact their exam coordinator.
+  - The server (`startOrResumeAttempt` → `consentProblem`) **refuses** to start a proctored attempt without agreement to the **current** notice version. It records the agreement (`proctoring_consents`: learner, assessment, attempt, notice version, server time, IP, browser) **in the same transaction** that creates the attempt, so no proctored attempt exists without one.
+  - Resuming a running attempt needs no new consent. Exams without proctoring are unchanged.
+- **Privacy notice:**
+  - `src/lib/proctoring/privacy-notice.ts` holds a versioned (`2026-12-28-draft`) text written from what the platform actually collects: still photos at random moments (no video/audio), face presence, window/fullscreen/clipboard events (never clipboard content), proctor notes; who sees it; 24 h snapshot deletion; data stays in India; how to make data requests.
+  - Shown on the exam page and publicly at **`/privacy`**. Marked "draft, pending legal review" until `PROCTORING_NOTICE_IS_DRAFT` is set to false.
+- **Snapshot deletion:**
+  - New recurring job `proctoring.evidence_purge` (every 15 min, in the existing job worker) calls `purgeExpiredEvidence`. It deletes snapshots of attempts **submitted, auto-submitted or terminated** at least `EVIDENCE_RETENTION_HOURS` (default 24) before the claim's database time.
+  - Each snapshot's **stored image first, then its row**; batches of 200.
+  - A snapshot whose image can't be deleted keeps its row and is retried next run. The failure is logged with id and driver only.
+  - The job stops between snapshots on worker shutdown; the next run continues.
+  - Idempotent. One audit entry per run that did anything (`proctoring.evidence_purged`, counts only).
+  - Snapshots of running attempts are never touched.
+- **Data-request runbook:** `docs/operations/DATA-REQUESTS.md`: identity check, read-only queries per table, what to send, correction and deletion rules (no ad-hoc `DELETE`), deadlines.
+
+### Files changed
+- `prisma/schema.prisma` (+ `ProctoringConsent`, back-relations).
+- **New:** `prisma/migrations/20261228120000_proctoring_consents/migration.sql` (CREATE TABLE + 3 foreign keys; nothing existing is altered), `src/lib/proctoring/privacy-notice.ts`, `src/components/privacy/proctoring-notice.tsx`, `src/app/privacy/page.tsx`, `src/server/jobs/handlers/proctoring-evidence-purge.ts`, `docs/operations/DATA-REQUESTS.md`, `tests/unit/proctoring-privacy.test.ts`.
+- **Changed:** `src/server/services/attempts.ts`, `src/server/actions/attempts.ts`, `src/app/learner/(portal)/assessment/[id]/exam-intro.tsx`, `src/server/services/proctoring-evidence.ts`, `src/server/jobs/scheduler.ts`, `src/server/jobs/worker.ts`, `src/server/audit.ts`, `src/server/env.ts`.
+- **Tests:** `tests/unit/job-worker.test.ts`, `tests/unit/security-phase2.test.ts`, `tests/integration/helpers.ts` (`TEST_CONSENT`), five proctored integration test files now pass consent.
+- **Docs:** `.env.example`, `docs/deployment/DOCKER.md`, `docs/security.md`.
+
+### Environment variables
+| Name | Required | Notes |
+|---|---|---|
+| `EVIDENCE_RETENTION_HOURS` | no (24) | 1–8760. Set on the **worker**, which also needs the evidence storage settings (`STORAGE_DRIVER`, `STORAGE_READ_DRIVERS`, bucket and credentials) to delete images |
+
+### Tests executed
+| Check | Result |
+|---|---|
+| `tests/unit/proctoring-privacy.test.ts` (new, 17) | Pass. Covered: consent rule (not proctored / missing / old version / current); 24 h boundary (25 h and exactly 24 h deleted, 23 h and running kept); where clause uses submitted or terminated time; image deleted before row; storage failure keeps row, log has no key, retried next run; unconfigured driver counted as failure; multiple batches; stop between snapshots; idempotent; audit has counts only; other retention values; job period 15 min, uses claim time, stops on interrupt |
+| `job-worker`, `security-phase2`, `batch-extension`, `attempt-ownership`, `camera`, `job-scheduler` unit files | Pass (137 tests across the 7 files) |
+| `npm run typecheck` / `npm run lint` | Pass, 0 errors. Source warnings unchanged (2); the generated `dist/` bundle has 2 more since WP3 added nodemailer (ignored files) |
+| `npm run build` / `npm run build:scripts` | Pass; `/privacy` built |
+| Full `npm run test:unit` | Not re-run for WP7 (this laptop times out under load; see WP3). Run on a normal machine |
+| Migration on MySQL 8.4; integration tests (5 proctored files use `TEST_CONSENT`) | **Pending (DB)** |
+
+### Engineering actions
+1. **Apply the migration** (`npx prisma migrate deploy`) on staging, then production, **before** deploying this web image. The new code writes `proctoring_consents` when a proctored exam starts.
+2. **Deploy the worker** with the evidence storage settings; check for `proctoring.evidence_purge` log lines every 15 minutes and alert on repeated `proctoring.evidence_purge_failed`.
+3. **Backstop:** add a GCS lifecycle rule on the evidence bucket prefix `proctoring/` to delete objects older than **3 days**. It catches anything the job misses (worker down). The app tolerates an already-missing image.
+4. **Legal:** approve or replace the notice text in `privacy-notice.ts`, then bump `PROCTORING_NOTICE_VERSION` and set `PROCTORING_NOTICE_IS_DRAFT = false`.
+5. **Name the data-request owner** and the response deadline (open decisions) in `DATA-REQUESTS.md`.
+6. **Validate on staging:**
+   - a proctored start without ticking → refused;
+   - with ticking → consent row created;
+   - set `EVIDENCE_RETENTION_HOURS=1`, finish an attempt with snapshots, and after about 75 minutes the images are gone from the bucket and the rows from `proctoring_evidence`, with an audit entry.
+
+### Known risks and limitations
+- Learners who already have a proctored attempt **running when this is deployed** have no consent row; resuming doesn't ask. Deploy outside exam windows.
+- Consent is per attempt: a second attempt asks again (intended).
+- Snapshots of attempts that never ended (still `IN_PROGRESS` long after the exam) aren't deleted until the time sweep closes them. The time sweep closes expired attempts every 30 s, so this only matters if the worker is down.
+
+---
+
 ## Deferred validation
 
 Run these when a MySQL 8.4 server is available: Docker on a machine with ≥ 8 GB of free RAM, a native MySQL 8.4 install, or CI.
@@ -302,4 +370,6 @@ Run these when a MySQL 8.4 server is available: Docker on a machine with ≥ 8 G
 | WP4 real ClamAV | EICAR, clean 50 MB, clamd stopped (see WP4 engineering step 4) | Dev / DevOps |
 | WP3 outbox on MySQL | `tests/integration-mysql-outbox` against `127.0.0.1:3309/outbox_it` (see `docs/deployment/HANDOVER.md`) | Dev |
 | WP3 real relay | Step 5 of WP3 engineering actions | DevOps |
+| WP7 migration + consent | Apply `20261228120000_proctoring_consents` to the test database; run the 5 proctored integration files and `attempt-actions` | Dev |
+| WP7 purge on real storage | WP7 engineering step 6 | Dev / DevOps |
 | WP2 throttle tests | `security-hardening`, `auth-actions`, `security-phase2` integration files | Dev |

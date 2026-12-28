@@ -56,6 +56,7 @@ model User {
   sessions             Session[]
   batchMemberships     BatchMember[]
   auditLogs            AuditLog[]
+  proctoringConsents   ProctoringConsent[]
   questionsCreated     Question[]             @relation("QuestionCreatedBy")
   assessmentsCreated   Assessment[]           @relation("AssessmentCreatedBy")
   candidacies          AssessmentCandidate[]  @relation("CandidateLearner")
@@ -439,6 +440,7 @@ model Assessment {
   candidates            AssessmentCandidate[]
   proctors              AssessmentProctor[]
   proctoringEvidence    ProctoringEvidence[]
+  proctoringConsents    ProctoringConsent[]
   proctorNotifications  ProctorNotification[]
   attempts              AssessmentAttempt[]
   communicationSettings AssessmentCommunicationSetting[]
@@ -765,6 +767,7 @@ model AssessmentAttempt {
   extensions            AttemptTimeExtension[]
   proctoringEvents      ProctoringEvent[]
   proctoringEvidence    ProctoringEvidence[]
+  proctoringConsent     ProctoringConsent?
   proctorNotifications  ProctorNotification[]
   learner               User                   @relation(fields: [learnerId], references: [id], onDelete: Restrict)
   candidate             AssessmentCandidate    @relation(fields: [candidateId], references: [id], onDelete: Restrict)
@@ -1075,8 +1078,9 @@ model ProctoringEvent {
 
 /// A proctoring evidence snapshot (phase 7): metadata only — the JPEG itself is in private storage
 /// under `storagePath`, never in the database. Deleting an attempt or assessment with evidence is
-/// refused (Restrict), so stored images are never orphaned: a retention job must delete the stored
-/// object first, then this row.
+/// refused (Restrict), so stored images are never orphaned. The retention job (WP7,
+/// proctoring.evidence_purge) deletes the stored object first, then this row,
+/// EVIDENCE_RETENTION_HOURS after the attempt ended.
 model ProctoringEvidence {
   id             String                 @id @default(cuid()) @db.VarChar(191)
   assessmentId   String                 @db.VarChar(191)
@@ -1100,6 +1104,30 @@ model ProctoringEvidence {
   @@index([assessmentId, capturedAt])
   @@index([type, capturedAt])
   @@map("proctoring_evidence")
+}
+
+/// A learner's recorded agreement to proctoring, given before a proctored attempt starts (WP7).
+/// One per attempt, written in the same transaction that creates the attempt: no proctored attempt
+/// exists without one. noticeVersion names the privacy notice text the learner was shown.
+model ProctoringConsent {
+  id            String   @id @default(cuid()) @db.VarChar(191)
+  learnerId     String   @db.VarChar(191)
+  assessmentId  String   @db.VarChar(191)
+  attemptId     String   @unique @db.VarChar(191)
+  noticeVersion String   @db.VarChar(64)
+  /// Server time of the agreement.
+  consentedAt   DateTime @db.DateTime(3)
+  ipAddress     String?  @db.VarChar(191)
+  userAgent     String?  @db.VarChar(512)
+  createdAt     DateTime @default(now()) @db.DateTime(3)
+
+  learner    User              @relation(fields: [learnerId], references: [id], onDelete: Restrict)
+  assessment Assessment        @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  attempt    AssessmentAttempt @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+
+  @@index([learnerId])
+  @@index([assessmentId])
+  @@map("proctoring_consents")
 }
 
 /// A one-way message from a proctor or administrator to the learner of a running attempt (phase 8).

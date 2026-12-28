@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { assessmentTimeSweepHandler, type TimeSweepServices } from "@/server/jobs/handlers/assessment-time-sweep";
 import { tickJobPolicy } from "@/server/jobs/policy";
 import type { JobLogEntry } from "@/server/jobs/runner";
-import { ASSESSMENT_TIME_SWEEP, ASSESSMENT_TIME_SWEEP_TYPE, slotDedupeKey, slotStart } from "@/server/jobs/scheduler";
+import { ASSESSMENT_TIME_SWEEP, PROCTORING_EVIDENCE_PURGE, ASSESSMENT_TIME_SWEEP_TYPE, slotDedupeKey, slotStart } from "@/server/jobs/scheduler";
 import { JobInterruptedError, type ClaimedJob, type JobContext, type JobHandler } from "@/server/jobs/types";
 import { JobWorker, RECURRING_JOBS, implementedHandlers, recurringJobsFor } from "@/server/jobs/worker";
 import { FakeJobStore } from "../support/fake-job-store";
@@ -134,14 +134,14 @@ describe("assessment.time_sweep handler", () => {
 
 describe("worker registry", () => {
   it("registers only implemented handlers: today the time sweep", () => {
-    expect(implementedHandlers(() => {}).map((h) => h.type)).toEqual(["assessment.time_sweep"]);
-    expect(RECURRING_JOBS.map((j) => j.type)).toEqual(["assessment.time_sweep"]);
+    expect(implementedHandlers(() => {}).map((h) => h.type)).toEqual(["assessment.time_sweep", "proctoring.evidence_purge"]);
+    expect(RECURRING_JOBS.map((j) => j.type)).toEqual(["assessment.time_sweep", "proctoring.evidence_purge"]);
   });
 
   it("schedules only recurring jobs that have a handler, and refuses a handler whose period differs", () => {
     const other: JobHandler = { type: "outbox.drain", retry: { kind: "normal" }, run: async () => {} };
     expect(recurringJobsFor([other])).toEqual([]);
-    expect(recurringJobsFor(implementedHandlers(() => {}))).toEqual([{ ...ASSESSMENT_TIME_SWEEP }]);
+    expect(recurringJobsFor(implementedHandlers(() => {}))).toEqual([{ ...ASSESSMENT_TIME_SWEEP }, { ...PROCTORING_EVIDENCE_PURGE }]);
     const wrong: JobHandler = { type: ASSESSMENT_TIME_SWEEP_TYPE, retry: { kind: "tick", periodMs: 60_000 }, run: async () => {} };
     expect(() => recurringJobsFor([wrong])).toThrow(/same period/);
     expect(() => new JobWorker({ store: new FakeJobStore(), handlers: [] })).toThrow(/at least one handler/);

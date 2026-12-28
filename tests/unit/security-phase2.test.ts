@@ -63,6 +63,12 @@ describe("environment validation", () => {
     for (const bad of ["999", "120001"]) expect(() => parseEnv({ ...PROD_OK, DB_TX_TIMEOUT_MS: bad })).toThrow(/DB_TX_TIMEOUT_MS/);
   });
 
+  it("WP7 snapshot retention: 24 hours by default, 1 hour to 1 year", () => {
+    expect(parseEnv(PROD_OK)).toMatchObject({ EVIDENCE_RETENTION_HOURS: 24 });
+    expect(parseEnv({ ...PROD_OK, EVIDENCE_RETENTION_HOURS: "72" })).toMatchObject({ EVIDENCE_RETENTION_HOURS: 72 });
+    for (const bad of ["0", "8761", "1.5", "abc"]) expect(() => parseEnv({ ...PROD_OK, EVIDENCE_RETENTION_HOURS: bad })).toThrow(/EVIDENCE_RETENTION_HOURS/);
+  });
+
   it("WP4 ClamAV: accepted in production; needs CLAMD_HOST; port and timeouts default and are bounded", () => {
     expect(parseEnv({ ...PROD_OK, MALWARE_SCANNER: "clamav", CLAMD_HOST: "clamd.internal" })).toMatchObject({
       MALWARE_SCANNER: "clamav",

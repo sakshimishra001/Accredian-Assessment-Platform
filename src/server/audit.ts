@@ -47,6 +47,7 @@ export const AuditAction = {
   ANSWER_FILE_REMOVED: "file.answer_removed",
   FILE_DELETED: "file.deleted",
   FILE_REJECTED: "file.rejected_malware",
+  PROCTORING_EVIDENCE_PURGED: "proctoring.evidence_purged",
   FILE_ACCESSED: "file.accessed",
   RESULT_VIEWED: "result.viewed",
   REPORT_DOWNLOADED: "report.downloaded",

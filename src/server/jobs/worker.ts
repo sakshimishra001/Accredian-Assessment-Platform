@@ -1,6 +1,7 @@
 import { assessmentTimeSweepHandler } from "./handlers/assessment-time-sweep";
+import { proctoringEvidencePurgeHandler } from "./handlers/proctoring-evidence-purge";
 import { JobRunner, RUNNER_DEFAULTS, logJobEvent, type JobLogEntry, type JobRunnerOptions, type StopResult } from "./runner";
-import { ASSESSMENT_TIME_SWEEP, RecurringScheduler, type RecurringJob } from "./scheduler";
+import { ASSESSMENT_TIME_SWEEP, PROCTORING_EVIDENCE_PURGE, RecurringScheduler, type RecurringJob } from "./scheduler";
 import type { JobHandler, JobStore } from "./types";
 
 /*
@@ -17,11 +18,11 @@ import type { JobHandler, JobStore } from "./types";
  */
 
 /** Recurring jobs the worker knows how to schedule (each needs a registered handler). */
-export const RECURRING_JOBS: readonly Readonly<RecurringJob>[] = [ASSESSMENT_TIME_SWEEP];
+export const RECURRING_JOBS: readonly Readonly<RecurringJob>[] = [ASSESSMENT_TIME_SWEEP, PROCTORING_EVIDENCE_PURGE];
 
 /** Every implemented handler. Nothing else is registered: unknown types are never claimed. */
 export function implementedHandlers(log: (entry: JobLogEntry) => void = logJobEvent): JobHandler[] {
-  return [assessmentTimeSweepHandler({ log })];
+  return [assessmentTimeSweepHandler({ log }), proctoringEvidencePurgeHandler({ log })];
 }
 
 /** The recurring jobs that have a handler (scheduling a type nobody runs would only pile up jobs). */

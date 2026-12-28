@@ -116,11 +116,30 @@ certificate verified; no plaintext fallback). A 4xx reply, a network/TLS failure
 authentication failure is retried; a 5xx refusal (e.g. unknown recipient) is `FAILED` at once. The
 SMTP password is never logged or stored; stored errors hold the relay's reply text only.
 
+## Proctoring privacy (WP7)
+
+- **Consent:** before a proctored exam (any assessment with proctoring on) starts, the learner reads
+  the privacy notice (`src/lib/proctoring/privacy-notice.ts`, also public at `/privacy`) and ticks
+  "I agree". The server refuses to start a proctored attempt without agreement to the **current**
+  notice version, and records the agreement (`proctoring_consents`: learner, assessment, attempt,
+  notice version, time, IP address, browser) in the same transaction that creates the attempt. A
+  learner who declines cannot take that exam and is told to contact their exam coordinator.
+  Resuming a running attempt needs no new agreement.
+- **Notice text:** a draft written from what the platform collects; **legal must approve or replace
+  it** before real learners. Publishing new text means changing `PROCTORING_NOTICE_VERSION` too.
+- **Retention:** camera and screen snapshots are deleted `EVIDENCE_RETENTION_HOURS` (24) after the
+  attempt ended (submitted, auto-submitted or terminated), by the job worker every 15 minutes; each
+  run that deletes anything writes an audit entry with counts only (`proctoring.evidence_purged`).
+  Violation events, focus/fullscreen/clipboard records and proctor notes are **kept** with the exam
+  record (decided 28 Dec 2026). Consent records are kept as long as the attempt.
+- **Data requests** (access, correction, deletion): manual, by runbook:
+  `docs/operations/DATA-REQUESTS.md`.
+
 ## Audit log
 
 Recorded (never passwords, exam passwords, set-password links or file contents): sign-in success,
 failure and throttling; logout; staff account creation, password links issued, passwords set, account
-enable/disable; exam credential issue/revoke; assessment publication and status changes; results
+enable/disable; exam credential issue/revoke; proctoring snapshot deletion (counts); assessment publication and status changes; results
 publication; evaluation save/finalise/reopen; file upload, removal, deletion, malware rejection and
 access; result views (file and result views at most once per user and item every 10 minutes per
 server process).

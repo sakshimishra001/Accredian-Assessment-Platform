@@ -5,6 +5,7 @@ import { Role } from "@/lib/auth/rbac";
 import type { LockedBy, TerminatedBy } from "@/lib/learner/staff-action";
 import { NotFoundError } from "@/lib/errors";
 import { runAction, type ActionResult } from "../action-result";
+import { getRequestMeta } from "../auth/current-user";
 import { requireRole } from "../auth/guards";
 import { forAssessment } from "../auth/session";
 import { getMyAttemptClock, recordFocusViolation, recordProctoringEvent, saveResponses, startOrResumeAttempt, submitAttempt, type FocusOutcome, type ProctoringOutcome } from "../services/attempts";
@@ -23,11 +24,14 @@ function refresh() {
 }
 
 /** Start the learner's attempt at one of their assigned assessments, or resume the one in progress. */
-export async function startAttemptAction(assessmentId: string): Promise<ActionResult<{ attemptId: string }>> {
+export async function startAttemptAction(assessmentId: string, consentNoticeVersion: string | null = null): Promise<ActionResult<{ attemptId: string }>> {
   const actor = await requireRole(Role.LEARNER);
   const result = await runAction(async () => {
     if (typeof assessmentId !== "string" || !assessmentId) throw new NotFoundError("Assessment not found.");
-    return { attemptId: (await startOrResumeAttempt(forAssessment(actor, assessmentId))).attempt.id };
+    // Agreement to the proctoring notice (WP7): the version the learner was shown, with this request's
+    // address and browser. The service decides whether the exam needs it and whether it is current.
+    const consent = typeof consentNoticeVersion === "string" && consentNoticeVersion ? { noticeVersion: consentNoticeVersion.slice(0, 64), ...(await getRequestMeta()) } : null;
+    return { attemptId: (await startOrResumeAttempt(forAssessment(actor, assessmentId), new Date(), consent)).attempt.id };
   });
   if (result.ok) refresh();
   return result;
