@@ -21,7 +21,7 @@ Environment variables are listed by **name only**. Never commit values.
 | WP3 | Email delivery | _not started_ | Workspace relay, SPF/DKIM/DMARC |
 | WP4 | Malware scanning | _not started_ | ClamAV service on GCP |
 | WP5 | Shared state (Upstash) | _not started_ | Upstash databases, vendor approval |
-| WP6 | Capacity for 200 learners | _not started_ | Cloud load test, Cloud SQL sizing |
+| WP6 | Capacity for 200 learners | **Code done**; burst tests **pending (DB)** | Cloud load test at 200, Cloud SQL sizing |
 | WP7 | Proctoring privacy | _not started_ | GCS lifecycle rule, legal text |
 | WP8 | Operations | _not started_ | Backups/PITR, monitoring, alerts |
 
@@ -122,6 +122,54 @@ The `migrate` image contains the Prisma CLI, so these packages are in that image
 
 ---
 
+## WP6: Exam capacity for 200 simultaneous learners
+
+**Status:** code done; unit tests pass. The 80/100/200-learner burst tests are **pending (DB)**. Cloud proof is pending (B).
+
+### Root cause (from the review)
+Each start or submit holds one of the process's 5 pooled connections for about 0.1 s. Prisma gave up after waiting **2 s** for a connection (`P2028`), so bursts of 80–100 failed for some learners.
+
+### Implemented
+- **Longer, configurable transaction waits** (`src/server/db.ts`, `src/server/env.ts`): every interactive transaction now defaults to `maxWait` 10 s (`DB_TX_MAX_WAIT_MS`, equal to the pool's acquire timeout) and `timeout` 10 s (`DB_TX_TIMEOUT_MS`). Calls that set their own options (imports, batch password resets) are unchanged.
+- **"Busy" detection** (`src/server/db-busy.ts`): `P2028` and `P2024` mean nothing was written and the request can be repeated.
+  - Server actions (`src/server/action-result.ts`) return a plain "very busy, try again in a few seconds" message with `retryable: true`, instead of "Something went wrong".
+  - Exam routes (autosave, submit; `src/server/files/http.ts`) answer **503** with `Retry-After: 2`. The exam screen already retries 5xx: 4 submit tries with backoff.
+  - Logs record `{"evt":"db.busy","code":…}` with no query text or connection details.
+- **Automatic Start retry** (`src/lib/learner/busy-retry.ts`, `exam-intro.tsx`): a busy start is repeated up to 4 times (2 s, 4 s, 8 s, jittered) with "Retrying automatically…" shown. Start is idempotent: a repeated start resumes the attempt the first one created.
+- **Transactions reviewed:** content loading and the exam-opening status change already run outside the start transaction. The remaining reads run after the candidate row lock on purpose (correctness of "one attempt per learner"), so they were not moved.
+- **Burst tests extended to 200 learners** (`tests/integration/exam-start-concurrency.test.ts`, `submission-reliability.test.ts`).
+- Sizing rule and analysis: `docs/implementation/phase-3a/DATABASE_CONNECTION_CAPACITY.md` §7.
+
+### Files changed
+`src/server/db.ts`, `src/server/db-busy.ts` (new), `src/server/env.ts`, `src/server/action-result.ts`, `src/server/files/http.ts`, `src/lib/learner/busy-retry.ts` (new), `src/app/learner/(portal)/assessment/[id]/exam-intro.tsx`, `tests/unit/db-busy.test.ts` (new), `tests/unit/security-phase2.test.ts`, `tests/integration/exam-start-concurrency.test.ts`, `tests/integration/submission-reliability.test.ts`, `.env.example`, `docs/deployment/DOCKER.md`, `docs/implementation/phase-3a/DATABASE_CONNECTION_CAPACITY.md`. No schema or migration changes.
+
+### Environment variables
+| Name | Required | Notes |
+|---|---|---|
+| `DB_POOL_MAX` | no (5) | Unchanged. Connections per process; size per the rule below |
+| `DB_TX_MAX_WAIT_MS` | no (10000) | 1000–10000 |
+| `DB_TX_TIMEOUT_MS` | no (10000) | 1000–120000 |
+
+### Tests executed
+| Check | Result |
+|---|---|
+| New unit tests (`db-busy.test.ts`; env bounds in `security-phase2.test.ts`) | Pass. Covered: busy classification; retryable action result with no leaked connection text; 503 + Retry-After; unchanged 500 and refusals; Start retry succeeds after busy, gives up after 4 tries, never retries a refusal, jittered and bounded delays |
+| `npm run typecheck` / `npm run lint` | Pass, 0 errors (127 baseline lint warnings) |
+| `npm run test:unit` | **1,410 / 1,410 pass** (76 files) |
+| `npm run build` | Pass |
+| Burst integration tests at 50/80/100/**200** (start; start + autosave + submit) | **Pending (DB)**. Expected to pass with the 10 s wait; this is the local proof of WP6 |
+
+### Engineering actions
+- **Sizing:** `(web instances × DB_POOL_MAX) + (worker × its DB_POOL_MAX) + migrate + ≥ 10 headroom < Cloud SQL max_connections`. Choose the Cloud SQL tier for that number.
+- **Cloud proof (B):** k6 test on staging (`loadtest/`) with 200 simultaneous starts, autosaves, then 200 simultaneous submits, with several web instances (needs WP5). Pass mark (open decision, proposed): 0 failed starts or submits; p95 start and submit under 3 s.
+- Alert on frequent `db.busy` log entries during exams (WP8).
+
+### Known risks
+- A longer wait means a learner can wait up to about 10 s before a busy answer, and Start retries add up to about 14 s more. This is preferable to failing, but the cloud test must confirm p95 stays within the agreed target.
+- Not yet proven against a real database: the burst tests and the k6 test are the evidence still needed.
+
+---
+
 ## Deferred validation
 
 Run these when a MySQL 8.4 server is available: Docker on a machine with ≥ 8 GB of free RAM, a native MySQL 8.4 install, or CI.
@@ -130,4 +178,5 @@ Run these when a MySQL 8.4 server is available: Docker on a machine with ≥ 8 G
 |---|---|---|
 | WP1 driver upgrade | `npm run test:integration` against a disposable MySQL 8.4 database (`MYSQL_TEST_DATABASE_URL`) | Dev |
 | Full unit suite on a normal machine | `npm run test:unit` (expect all to pass; 1,392 after WP2) | Dev / CI |
+| WP6 burst tests (50/80/100/200) | `npx vitest run --project integration tests/integration/exam-start-concurrency.test.ts tests/integration/submission-reliability.test.ts` | Dev |
 | WP2 throttle tests | `security-hardening`, `auth-actions`, `security-phase2` integration files | Dev |

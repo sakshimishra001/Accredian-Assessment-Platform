@@ -56,6 +56,13 @@ describe("environment validation", () => {
     for (const bad of ["0", "11", "1.5", "-1", "two"]) expect(() => parseEnv({ ...PROD_OK, TRUST_PROXY_HOPS: bad })).toThrow(/TRUST_PROXY_HOPS/);
   });
 
+  it("WP6 transaction waits: default 10 s (Prisma's own 2 s default overflowed at exam start), bounded", () => {
+    expect(parseEnv(PROD_OK)).toMatchObject({ DB_TX_MAX_WAIT_MS: 10_000, DB_TX_TIMEOUT_MS: 10_000 });
+    expect(parseEnv({ ...PROD_OK, DB_TX_MAX_WAIT_MS: "5000", DB_TX_TIMEOUT_MS: "30000" })).toMatchObject({ DB_TX_MAX_WAIT_MS: 5000, DB_TX_TIMEOUT_MS: 30_000 });
+    for (const bad of ["999", "10001", "abc"]) expect(() => parseEnv({ ...PROD_OK, DB_TX_MAX_WAIT_MS: bad })).toThrow(/DB_TX_MAX_WAIT_MS/);
+    for (const bad of ["999", "120001"]) expect(() => parseEnv({ ...PROD_OK, DB_TX_TIMEOUT_MS: bad })).toThrow(/DB_TX_TIMEOUT_MS/);
+  });
+
   it("the option-token key: required in production, at least 32 bytes (hex or base64) wherever it is set, never echoed", () => {
     const weak = "short-but-not-32-bytes";
     let message = "";

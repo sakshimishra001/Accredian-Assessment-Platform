@@ -106,3 +106,20 @@ configuration". Verified on a disposable MySQL 8.4.13 server (Task 3.3F, `tests/
   documentation for the chosen tier before relying on them.
 - **Measure** in the load test with `SHOW GLOBAL STATUS LIKE 'Threads_connected'` (or
   `performance_schema.threads`) instead of `pg_stat_activity`, at both idle and peak.
+
+## 7. Burst handling (WP6, 2026-12-28)
+
+Measured on MySQL 8.4 (21 December 2026): 80 simultaneous starts gave 72 successes and 100 gave 80; bursts of 80 and 100 submits also failed. Every failure was Prisma `P2028` ("Unable to start a transaction in the given time"): each start or submit holds one of the process's 5 pooled connections, and Prisma gave up after its default 2 s wait.
+
+Changes:
+- **Wait longer for a connection.** Interactive transactions now default to `maxWait` = `DB_TX_MAX_WAIT_MS` (10 s, the pool's own acquire timeout) and `timeout` = `DB_TX_TIMEOUT_MS` (10 s) instead of Prisma's 2 s and 5 s (`src/server/db.ts`). A start holds its connection for roughly 0.1 s, so 5 connections drain about 50 starts per second: a queue of 200 clears in about 4 s, well inside 10 s.
+- **"Busy" is a distinct, retryable answer.** `P2028` and `P2024` (`src/server/db-busy.ts`) become a plain "very busy, try again" message. Server actions return `retryable: true`; the exam's own routes (autosave, submit) answer **503** with `Retry-After: 2`, which the exam screen already retries with backoff (4 submit tries).
+- **Start retries automatically.** The Start button repeats a busy start up to 4 times (2 s, 4 s and 8 s, jittered 0.5–1.5×) and shows "Retrying automatically…". Starting is idempotent: a repeated start resumes the attempt created by the first.
+- The start and submit transactions were reviewed and already keep content loading (`buildView`) and the exam-opening status move outside the start transaction. The remaining reads happen after the candidate row lock on purpose, so the transaction sees committed state. Moving them out would weaken the one-attempt-per-learner guarantee, so they were left in place.
+
+Sizing rule for production: `(web instances × DB_POOL_MAX) + (worker instances × worker DB_POOL_MAX) + migrate + admin headroom (≥ 10) < Cloud SQL max_connections`. Example: 4 web instances × 10 + worker 10 + 10 headroom = 60 connections.
+
+Proof still pending:
+- the 80, 100 and new **200**-learner cases in `tests/integration/exam-start-concurrency.test.ts` and `submission-reliability.test.ts` (MySQL 8.4);
+- the k6 test at 200 on cloud staging with several web instances (needs WP5).
+

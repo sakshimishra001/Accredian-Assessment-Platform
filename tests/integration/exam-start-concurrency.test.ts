@@ -81,7 +81,7 @@ function report(n: number, r: Awaited<ReturnType<typeof burst>>) {
 }
 
 describe("many learners start the same exam at its opening time", () => {
-  it.each([50, 80, 100])(
+  it.each([50, 80, 100, 200])(
     "%i learners: every one starts exactly one attempt; the exam opens exactly once",
     async (n) => {
       const w = await scheduledExam(n);

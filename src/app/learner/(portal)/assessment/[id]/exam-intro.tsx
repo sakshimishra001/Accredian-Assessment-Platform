@@ -13,6 +13,7 @@ import { attemptRuleText, type SectionAttemptRule } from "@/lib/papers/rules";
 import { formatDateTime, formatDuration } from "@/prototype/lib/format";
 import { useToast } from "@/prototype/toast";
 import { startAfterFullscreen } from "@/lib/proctoring/fullscreen-monitor";
+import { retryWhileBusy } from "@/lib/learner/busy-retry";
 import { startAttemptAction } from "@/server/actions/attempts";
 import { CameraRequirement, liveCameraStream, useCameraLease } from "./camera";
 import { liveScreenStream, ScreenRequirement, useScreenLease } from "./screen";
@@ -62,7 +63,10 @@ export function ExamIntro({ overview, blocked }: { overview: ExamOverview; /** W
     // and start only once the browser reports it is on.
     const fullscreen = a.fullscreen ? enterFullscreen() : null;
     startTransition(async () => {
-      const attempt = await startAfterFullscreen(fullscreen, () => startAttemptAction(a.id));
+      // A busy server (many learners starting at once) is retried automatically; starting is idempotent.
+      const attempt = await startAfterFullscreen(fullscreen, () =>
+        retryWhileBusy(() => startAttemptAction(a.id), { onRetry: () => setError("Many learners are starting at the same time. Retrying automatically…") }),
+      );
       if (!attempt.started) {
         setError(attempt.reason === "unsupported" ? FULLSCREEN_UNSUPPORTED : FULLSCREEN_DENIED);
         return;
@@ -75,6 +79,7 @@ export function ExamIntro({ overview, blocked }: { overview: ExamOverview; /** W
         router.refresh();
         return;
       }
+      setError(null);
       router.refresh();
     });
   }

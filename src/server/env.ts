@@ -38,6 +38,18 @@ const envSchema = z.object({
    */
   DB_POOL_MAX: z.coerce.number().int().min(1).max(50).default(5),
   /**
+   * How long a transaction may wait for a free pooled connection before failing (Prisma's maxWait;
+   * its own default is 2 s). At an exam's start or end bell many learners queue for the few pooled
+   * connections; waiting up to this long lets the queue drain instead of failing requests. At most
+   * the pool's own acquire timeout (10 s, db-mysql-config.ts). Default 10000 ms.
+   */
+  DB_TX_MAX_WAIT_MS: z.coerce.number().int().min(1000).max(10_000).default(10_000),
+  /**
+   * The longest an interactive transaction may run once started, unless the call sets its own
+   * (Prisma's timeout; its own default is 5 s). Default 10000 ms.
+   */
+  DB_TX_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120_000).default(10_000),
+  /**
    * Encryption of the database connection (src/server/db-mysql-config.ts). "off" (default):
    * no TLS — use only over a private network path. "verify": TLS with the server certificate and host
    * name checked (required for a database reached over the internet).

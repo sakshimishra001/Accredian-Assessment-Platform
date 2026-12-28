@@ -166,7 +166,7 @@ describe("submit against the database", () => {
 });
 
 describe("many learners at once (real transactions, row locks and connection pool)", () => {
-  it.each([24, 50, 80, 100])(
+  it.each([24, 50, 80, 100, 200])(
     "%i learners: start, 5 autosaves each, then everyone submits together — every attempt submitted once with every answer",
     async (n) => {
       const w = await world(n);

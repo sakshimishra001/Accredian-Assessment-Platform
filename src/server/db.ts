@@ -1,6 +1,7 @@
 import "server-only";
 import { Prisma, PrismaClient } from "@/generated/prisma/client";
 import { createDriverAdapter } from "@/server/db-driver";
+import { env } from "@/server/env";
 
 /*
  * The application's database client: the Prisma client generated from prisma/schema.prisma (MySQL 8.4)
@@ -11,7 +12,12 @@ const BUILD_HINT = "Generate the Prisma client (`npm run db:generate`) and rebui
 
 function createClient() {
   try {
-    return new PrismaClient({ adapter: createDriverAdapter() });
+    const { DB_TX_MAX_WAIT_MS, DB_TX_TIMEOUT_MS } = env();
+    return new PrismaClient({
+      adapter: createDriverAdapter(),
+      // Defaults for every interactive transaction that doesn't set its own (see env.ts).
+      transactionOptions: { maxWait: DB_TX_MAX_WAIT_MS, timeout: DB_TX_TIMEOUT_MS },
+    });
   } catch (err) {
     if (err instanceof Prisma.PrismaClientInitializationError) {
       throw new Error(`The database client couldn't be created (${err.message}). ${BUILD_HINT}`, { cause: err });

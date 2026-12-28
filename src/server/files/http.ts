@@ -3,6 +3,7 @@ import { DomainError, ValidationError } from "@/lib/errors";
 import { FILE_TYPES } from "@/lib/files/types";
 import { getCurrentUser } from "../auth/current-user";
 import type { SessionUser } from "../auth/session";
+import { DATABASE_BUSY_MESSAGE, isDatabaseBusy } from "../db-busy";
 import { env } from "../env";
 
 /*
@@ -26,6 +27,11 @@ export class HttpError extends Error {
 export function errorResponse(err: unknown) {
   if (err instanceof HttpError) return Response.json({ ok: false, error: err.message }, { status: err.status });
   if (err instanceof DomainError) return Response.json({ ok: false, error: err.message, fieldErrors: err.fieldErrors }, { status: STATUS[err.code] });
+  if (isDatabaseBusy(err)) {
+    // Nothing was written; the client retries 5xx responses with backoff (exam autosave and submit).
+    console.warn(JSON.stringify({ evt: "db.busy", code: (err as { code: string }).code }));
+    return Response.json({ ok: false, error: DATABASE_BUSY_MESSAGE }, { status: 503, headers: { "Retry-After": "2" } });
+  }
   console.error(err);
   return Response.json({ ok: false, error: "Something went wrong. Please try again." }, { status: 500 });
 }
