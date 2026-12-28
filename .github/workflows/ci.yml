@@ -97,6 +97,15 @@ jobs:
               .then(async (c) => { console.log("TLS login OK:", (await c.query("SELECT VERSION() AS v"))[0].v); await c.end(); })
               .catch((e) => { console.error("TLS login failed:", e.code, e.message); process.exit(1); });
           '
+      # The locking test reads performance_schema.data_locks; the ci user may not by default.
+      - name: Allow the test user to read InnoDB lock information
+        run: |
+          node -e '
+            const mariadb = require("mariadb");
+            mariadb.createConnection({ host: "127.0.0.1", port: 3310, user: "root", password: "ci-root-only", connectTimeout: 10000, ssl: { rejectUnauthorized: false } })
+              .then(async (c) => { await c.query("GRANT SELECT ON performance_schema.data_locks TO \x27ci\x27@\x27%\x27"); console.log("granted"); await c.end(); })
+              .catch((e) => { console.error("grant failed:", e.code, e.message); process.exit(1); });
+          '
       - name: Integration suites (includes the 50/80/100/200-learner burst tests)
         run: npm run test:integration
 

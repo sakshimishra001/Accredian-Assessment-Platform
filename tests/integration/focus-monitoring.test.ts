@@ -24,7 +24,7 @@ import {
 import { assignBatchToAssessment } from "@/server/services/candidates";
 import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { uploadAnswerFile } from "@/server/services/files";
-import { assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase, shortAnswer } from "./helpers";
+import { TEST_CONSENT, assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase, shortAnswer } from "./helpers";
 
 /* Focus monitoring, against assessment_test: the server keeps the count and enforces the limit. */
 
@@ -76,7 +76,7 @@ async function scenario(focus: { enabled?: boolean; max?: number; action?: "LOCK
     const r = await authenticateExamCredential(issued[i].learner.email, issued[i].code, {}, T);
     if (!r.ok) throw new Error(r.reason);
     const user = (await validateSessionToken(r.token, T))!;
-    const view = await startOrResumeAttempt(user, T);
+    const view = await startOrResumeAttempt(user, T, TEST_CONSENT);
     const [mcq, written] = view.sections.flatMap((s) => s.items as ExamQuestion[]);
     await saveResponses(user, view.attempt.id, { responses: [{ assessmentQuestionId: written.assessmentQuestionId, textAnswer: "Saved before" }] }, at(T, 1));
     return { user, attemptId: view.attempt.id, view, mcq, written };

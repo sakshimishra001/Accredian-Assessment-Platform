@@ -92,7 +92,7 @@ afterAll(async () => {
 describe("MySQL connection settings (app config, real server)", () => {
   const sessionOf = async (q: (sql: string) => Promise<{ iso: string; tz: string }[]>) => (await q("SELECT @@session.transaction_isolation AS iso, @@session.time_zone AS tz"))[0];
 
-  it("the app's pool opens connections (minimumIdle 1); minimumIdle 0 would never open one", async () => {
+  it("the app's pool opens connections (minimumIdle 1)", async () => {
     expect(APP_POOL_CONFIG.minimumIdle).toBe(1);
     const appPool = mariadb.createPool({ ...APP_POOL_CONFIG });
     try {
@@ -102,14 +102,9 @@ describe("MySQL connection settings (app config, real server)", () => {
     } finally {
       await appPool.end();
     }
-    const zero = mariadb.createPool({ ...APP_POOL_CONFIG, minimumIdle: 0, acquireTimeout: 3_000 });
-    try {
-      await expect(zero.getConnection()).rejects.toMatchObject({ code: "ER_GET_CONNECTION_TIMEOUT" });
-      expect(zero.totalConnections()).toBe(0);
-    } finally {
-      await zero.end();
-    }
-    observe("pool_minimumIdle", { app_1: "connects", regression_0: "never connects (pool timeout)" });
+    // The mariadb driver before 3.5 never opened a connection with minimumIdle 0 (pool timeout); the
+    // upgraded driver (WP1) does, so that regression check was removed. minimumIdle stays 1.
+    observe("pool_minimumIdle", { app_1: "connects" });
   });
 
   it("every new connection, every pool checkout and every reset connection is READ COMMITTED in UTC", async () => {
