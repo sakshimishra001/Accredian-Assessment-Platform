@@ -343,6 +343,8 @@ describe("GCS configuration", () => {
     EMAIL_PROVIDER: "outbox",
     REDIS_DRIVER: "memory",
     MALWARE_SCANNER: "none",
+    // outbox/none are only allowed on staging (tested in security-phase2).
+    DEPLOYMENT_STAGE: "staging",
     TRUST_PROXY: "true",
     EXAM_OPTION_TOKEN_SECRET: "cd".repeat(32),
     STORAGE_DRIVER: "gcs",

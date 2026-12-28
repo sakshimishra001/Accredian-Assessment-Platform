@@ -84,12 +84,13 @@ Give the `web` and `worker` containers the **same** environment. Both validate i
 | `STORAGE_LOCAL_DIR` | with `local` | `/app/storage`. Mount a persistent volume there, writable by uid 1000 (see [Persistent storage](#persistent-storage-and-gcs)). |
 | `REDIS_DRIVER` | **yes** | `upstash` (see [Redis](#redis)). `memory` only for a single web instance (e.g. Cloud Run `--max-instances=1`). Production refuses to start without an explicit value. |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `REDIS_KEY_PREFIX` | with `upstash` | `REDIS_KEY_PREFIX` must differ between environments sharing one Redis. |
-| `EMAIL_PROVIDER` | **yes** | `smtp` (required for real learners): sent through the SMTP relay below. `outbox`: emails are **recorded, not sent**. |
+| `EMAIL_PROVIDER` | **yes** | `smtp` (required for real learners): sent through the SMTP relay below. `outbox`: emails are **recorded, not sent**; refused unless `DEPLOYMENT_STAGE=staging`. |
+| `DEPLOYMENT_STAGE` | no | `production` (default when unset) or `staging`. Only `staging` may use `EMAIL_PROVIDER=outbox` or `MALWARE_SCANNER=none`. Set `staging` on every staging service. |
 | `SMTP_HOST`, `SMTP_FROM` | with `smtp` | Relay host (`smtp-relay.gmail.com` for Google Workspace) and the From address (e.g. `noreply@your-domain`, allowed by the relay). |
 | `SMTP_PORT`, `SMTP_TLS` | no (587, `starttls`) | `starttls` requires the STARTTLS upgrade (no plaintext fallback); `implicit` for port 465; `none` is refused in production. |
 | `SMTP_USER`, `SMTP_PASSWORD` | if the relay requires SMTP authentication | Set together. The password is a **secret** (Secret Manager). Needed by the **web and worker** services (both deliver). |
 | `SMTP_TIMEOUT_MS` | no (20000) | Per-send connection and inactivity limit. |
-| `MALWARE_SCANNER` | **yes** | `clamav` (required for real learners): every upload is scanned by clamd; infected files are refused and audited; if clamd can't answer, the upload is refused (503, "try again"). `none`: uploads are recorded as not scanned. |
+| `MALWARE_SCANNER` | **yes** | `clamav` (required for real learners): every upload is scanned by clamd; infected files are refused and audited; if clamd can't answer, the upload is refused (503, "try again"). `none`: uploads are recorded as not scanned; refused unless `DEPLOYMENT_STAGE=staging`. |
 | `CLAMD_HOST`, `CLAMD_PORT` | with `clamav` | clamd's TCP address (port default 3310). Must be reachable from the web service (uploads are scanned there; the worker never scans). |
 | `CLAMD_CONNECT_TIMEOUT_MS`, `CLAMD_SCAN_TIMEOUT_MS` | no (3000, 60000) | Connection and whole-scan time limits. |
 | `PORT`, `HOSTNAME` | web, preset | `3000`, `0.0.0.0`. Override `PORT` if your platform requires it. |
@@ -97,7 +98,7 @@ Give the `web` and `worker` containers the **same** environment. Both validate i
 | `STAFF_SESSION_IDLE_MINUTES`, `STAFF_SESSION_MAX_HOURS`, `LEARNER_SESSION_IDLE_MINUTES`, `LEARNER_SESSION_MAX_HOURS`, `RESULTS_ACCESS_DAYS` | no | Session and result-access tunables (defaults 30 min, 12 h, 120 min, 12 h, 30 days). |
 | `STORAGE_READ_DRIVERS` | no | Only after switching storage drivers: older drivers files may still be read from. |
 
-Refused in production (the container exits 1 if set): `GCS_API_ENDPOINT`, `STORAGE_EMULATOR_HOST`, `GOOGLE_APPLICATION_CREDENTIALS`, `CLOUD_SQL_INSTANCE_CONNECTION_NAME` (the Cloud SQL connector isn't implemented), `STORAGE_DRIVER=memory`, `EMAIL_PROVIDER=test` and `MALWARE_SCANNER=test`.
+Refused in production (the container exits 1 if set): `GCS_API_ENDPOINT`, `STORAGE_EMULATOR_HOST`, `GOOGLE_APPLICATION_CREDENTIALS`, `CLOUD_SQL_INSTANCE_CONNECTION_NAME` (the Cloud SQL connector isn't implemented), `STORAGE_DRIVER=memory`, `EMAIL_PROVIDER=test` and `MALWARE_SCANNER=test`; also `EMAIL_PROVIDER=outbox` and `MALWARE_SCANNER=none` unless `DEPLOYMENT_STAGE=staging`.
 
 Pass secrets through your platform's secret store (Secret Manager, `--env-file` kept outside the repository, Kubernetes secrets). Never use build arguments or the image.
 

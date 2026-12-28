@@ -17,6 +17,8 @@ const PROD_OK = {
   EMAIL_PROVIDER: "outbox",
   REDIS_DRIVER: "memory",
   MALWARE_SCANNER: "none",
+  // outbox/none are only allowed on staging (see "production safety switches" below).
+  DEPLOYMENT_STAGE: "staging",
   TRUST_PROXY: "true",
   EXAM_OPTION_TOKEN_SECRET: "ab".repeat(32),
 };
@@ -49,6 +51,20 @@ describe("environment validation", () => {
     expect(() => parseEnv({ ...PROD_OK, MALWARE_SCANNER: "test" })).toThrow(/MALWARE_SCANNER "test"/);
     expect(() => parseEnv({ ...PROD_OK, DATABASE_URL: "mysql://u:p@db:3306/assessment_test" })).toThrow(/test database/);
     expect(parseEnv(PROD_OK)).toMatchObject({ APP_URL: PROD_OK.APP_URL, TRUST_PROXY: true, EMAIL_PROVIDER: "outbox" });
+  });
+
+  it("production safety switches: no email (outbox) and no virus scanning (none) only with DEPLOYMENT_STAGE=staging", () => {
+    const { DEPLOYMENT_STAGE: _stage, ...prodDefault } = PROD_OK;
+    void _stage;
+    // Unset means production: both refused, each with its own message.
+    expect(() => parseEnv(prodDefault)).toThrow(/EMAIL_PROVIDER "outbox"[\s\S]*MALWARE_SCANNER "none"/);
+    expect(() => parseEnv({ ...PROD_OK, DEPLOYMENT_STAGE: "production" })).toThrow(/EMAIL_PROVIDER "outbox" sends no email/);
+    expect(() => parseEnv({ ...PROD_OK, DEPLOYMENT_STAGE: "production", EMAIL_PROVIDER: "smtp", SMTP_HOST: "smtp-relay.gmail.com", SMTP_FROM: "noreply@example.org" })).toThrow(/MALWARE_SCANNER "none" leaves uploads unscanned/);
+    // Real email and scanning pass in production.
+    expect(parseEnv({ ...PROD_OK, DEPLOYMENT_STAGE: "production", EMAIL_PROVIDER: "smtp", SMTP_HOST: "smtp-relay.gmail.com", SMTP_FROM: "noreply@example.org", MALWARE_SCANNER: "clamav", CLAMD_HOST: "10.0.0.5" })).toMatchObject({ EMAIL_PROVIDER: "smtp", MALWARE_SCANNER: "clamav" });
+    // Staging may use both.
+    expect(parseEnv(PROD_OK)).toMatchObject({ EMAIL_PROVIDER: "outbox", MALWARE_SCANNER: "none", DEPLOYMENT_STAGE: "staging" });
+    expect(() => parseEnv({ ...PROD_OK, DEPLOYMENT_STAGE: "prod" })).toThrow(/DEPLOYMENT_STAGE/);
   });
 
   it("TRUST_PROXY_HOPS: defaults to 1, accepts 1-10, refuses anything else", () => {

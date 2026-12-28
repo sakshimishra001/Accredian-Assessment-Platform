@@ -186,6 +186,12 @@ const envSchema = z.object({
    * "test" also keeps them in memory for tests. A real provider can be added behind the same interface.
    */
   EMAIL_PROVIDER: z.enum(["outbox", "smtp", "test"]).optional(),
+  /**
+   * Which deployment this is: "production" (default when unset) or "staging". Only "staging" may run a
+   * production build without real email (EMAIL_PROVIDER "outbox") or without virus scanning
+   * (MALWARE_SCANNER "none"), so staging can start before the relay and clamd exist.
+   */
+  DEPLOYMENT_STAGE: z.enum(["staging", "production"], { error: 'DEPLOYMENT_STAGE must be "staging" or "production"' }).optional(),
   /** SMTP relay host (EMAIL_PROVIDER "smtp"), e.g. smtp-relay.gmail.com for Google Workspace. */
   SMTP_HOST: z.string().trim().min(1).optional(),
   /** SMTP port: 587 (default, STARTTLS) or 465 (implicit TLS). */
@@ -360,9 +366,15 @@ export function productionIssues(raw: Raw): string[] {
   if (raw.STORAGE_EMULATOR_HOST) issues.push("STORAGE_EMULATOR_HOST redirects Google Cloud Storage to an emulator and is not allowed in production.");
   if (!raw.EMAIL_PROVIDER) issues.push('EMAIL_PROVIDER is required in production ("smtp"; "outbox" records emails without sending them).');
   else if (raw.EMAIL_PROVIDER === "test") issues.push('EMAIL_PROVIDER "test" is for tests only.');
+  else if (raw.EMAIL_PROVIDER === "outbox" && raw.DEPLOYMENT_STAGE !== "staging") {
+    issues.push('EMAIL_PROVIDER "outbox" sends no email (learners get no credentials); use "smtp" in production. Allowed only with DEPLOYMENT_STAGE=staging.');
+  }
   else if (raw.EMAIL_PROVIDER === "smtp" && raw.SMTP_TLS === "none") issues.push('SMTP_TLS "none" sends email unencrypted and is for local mail catchers only; use "starttls" or "implicit" in production.');
   if (!raw.MALWARE_SCANNER) issues.push('MALWARE_SCANNER is required in production ("clamav"; "none" records uploads as not scanned).');
   else if (raw.MALWARE_SCANNER === "test") issues.push('MALWARE_SCANNER "test" is for tests only.');
+  else if (raw.MALWARE_SCANNER === "none" && raw.DEPLOYMENT_STAGE !== "staging") {
+    issues.push('MALWARE_SCANNER "none" leaves uploads unscanned; use "clamav" in production. Allowed only with DEPLOYMENT_STAGE=staging.');
+  }
   // WP5: per-instance memory silently breaks sign-in throttling, live proctor updates and presence as
   // soon as a second instance runs, so the choice must be explicit.
   if (!raw.REDIS_DRIVER) issues.push('REDIS_DRIVER is required in production ("upstash" whenever more than one web instance can run; "memory" only for a single instance, e.g. Cloud Run max-instances=1).');

@@ -470,8 +470,8 @@ MySQL 8.4 accounts use `caching_sha2_password`. Over an **unencrypted** connecti
 
 On staging, **restart Cloud SQL and check that web and worker reconnect without any other login first** (the Auth Proxy normally makes the server treat the connection as encrypted, so it should work, but this is unproven). If it fails, the fix is `MYSQL_TLS=verify` on a direct private-IP connection, or a decision to allow public-key retrieval over the local proxy hop. Don't change the driver setting without that test.
 
-### Not changed (decision for the owner)
-Production still **accepts** `EMAIL_PROVIDER=outbox` (no email sent) and `MALWARE_SCANNER=none` (no scanning), so staging can start before the relay and clamd exist. Before real learners, set `smtp` and `clamav`. If you want, production can be made to refuse the unsafe values.
+### Production safety switch (owner decision, 28 Dec 2026)
+Production now **refuses** `EMAIL_PROVIDER=outbox` (no email sent) and `MALWARE_SCANNER=none` (no scanning): the container exits with a clear message. Staging may still use them, but only when it says so with `DEPLOYMENT_STAGE=staging` (unset means production). Unit tests in `tests/unit/security-phase2.test.ts`.
 
 ---
 
