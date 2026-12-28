@@ -18,7 +18,7 @@ Environment variables are listed by **name only**. Never commit values.
 |---|---|---|---|
 | WP1 | Vulnerable dependencies | Code done; quick checks pass; **DB tests pending** | Rebuild images |
 | WP2 | Client IP from forged `X-Forwarded-For` | **Done locally** (A); staging check pending (B) | Set `TRUST_PROXY_HOPS`, confirm on Cloud Run |
-| WP3 | Email delivery | _not started_ | Workspace relay, SPF/DKIM/DMARC |
+| WP3 | Email delivery | **Done locally** (A, fake relay); outbox DB tests **pending (DB)**; real relay pending (B) | Workspace relay, SPF/DKIM/DMARC, rebuild worker |
 | WP4 | Malware scanning | **Done locally** (A, fake clamd); real ClamAV pending (B) | ClamAV service on GCP |
 | WP5 | Shared state (Upstash) | _not started_ | Upstash databases, vendor approval |
 | WP6 | Capacity for 200 learners | **Code done**; burst tests **pending (DB)** | Cloud load test at 200, Cloud SQL sizing |
@@ -227,6 +227,69 @@ Each start or submit holds one of the process's 5 pooled connections for about 0
 
 ---
 
+## WP3: Send email through Google Workspace SMTP relay
+
+**Status:** done locally (A), tested with the real nodemailer client against a fake SMTP server. The outbox MySQL tests are **pending (DB)**. Real relay delivery is pending (B/C).
+
+**Decision applied:** `nodemailer` added as a runtime dependency (project owner, 28 Dec 2026).
+
+### Implemented
+- `src/server/email/smtp.ts` (new): `SmtpEmailProvider` implementing the existing `EmailProvider` interface.
+  - **Sender:** every email goes From `SMTP_FROM`, so SPF, DKIM and DMARC align on the Workspace domain. The template's display name is kept, and its own address becomes Reply-To (an explicit reply-to wins).
+  - **Encryption:** STARTTLS **required** by default (`requireTLS`, TLS 1.2+, certificate verified, no plaintext fallback). Port 465 uses implicit TLS. `none` is for local mail catchers only and is refused in production.
+  - **Connections and limits:** one connection per email (nothing left open between passes); connection, greeting and inactivity limit `SMTP_TIMEOUT_MS` (20 s), far below the 5-minute outbox lease.
+  - **Outcomes:** accepted → `SENT` with the relay's message id. 4xx, network, TLS, timeout and authentication failures → retried with the existing backoff (1, 2, 4, 8 min; 5 attempts). 5xx refusals (unknown recipient, message refused) or a rejected recipient → `FAILED` **at once** (`permanent`). Stored errors are single-line, at most 500 characters, and never contain the password.
+- `src/server/email/index.ts`: `EMAIL_PROVIDER=smtp` selects it. `DeliveryOutcome` failures can be `permanent`.
+- `src/server/email/outbox.ts`: a permanent failure is `FAILED` immediately instead of being retried.
+- `src/server/env.ts`: `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TIMEOUT_MS`, validated. Host and sender are required with smtp; user and password must be set together; `SMTP_TLS=none` is refused in production; the password is never echoed.
+- Dependencies: `nodemailer` **11.4.1** (exact, no transitive dependencies) and `@types/nodemailer` 8.0.2 (dev). `npm audit --omit=dev` is unchanged (the 4 accepted Prisma findings). The worker bundle lists `nodemailer` in `dist/scripts/runtime-dependencies.json`, so the worker image includes it.
+
+### Files changed
+`src/server/email/smtp.ts` (new), `src/server/email/index.ts`, `src/server/email/outbox.ts`, `src/server/env.ts`, `package.json`, `package-lock.json`, `tests/unit/smtp-provider.test.ts` (new), `tests/unit/outbox-lease.test.ts`, `tests/unit/security-phase2.test.ts`, `tests/unit/clamav-scanner.test.ts` (longer limit for one module-reloading test), `.env.example`, `docs/security.md`, `docs/deployment/DOCKER.md`. No schema or migration changes.
+
+### Environment variables
+| Name | Required | Notes |
+|---|---|---|
+| `EMAIL_PROVIDER` | yes (production) | `smtp` for real learners |
+| `SMTP_HOST` | with smtp | `smtp-relay.gmail.com` |
+| `SMTP_PORT` | no (587) | |
+| `SMTP_TLS` | no (`starttls`) | `implicit` for 465; `none` refused in production |
+| `SMTP_USER`, `SMTP_PASSWORD` | if the relay requires SMTP authentication | **Secret.** Set together. Needed by both web and worker |
+| `SMTP_FROM` | with smtp | e.g. `noreply@<domain>`, allowed by the relay |
+| `SMTP_TIMEOUT_MS` | no (20000) | 1000–60000 |
+
+### Tests executed
+| Check | Result |
+|---|---|
+| `tests/unit/smtp-provider.test.ts` (nodemailer → fake SMTP server on 127.0.0.1) | Pass (20). Covered: SENT with message id; From/Reply-To headers; 550 → permanent; 451 → retried; relay down → retried; relay silent → retried within the time limit; **STARTTLS required: nothing sent to a relay without STARTTLS**; rejected recipient; password absent from errors; failure classification table; error length |
+| `tests/unit/outbox-lease.test.ts` | Pass. New: transient → PENDING with 1 min backoff; permanent → FAILED at once; last attempt → FAILED |
+| Env validation (`security-phase2.test.ts`) | Pass |
+| `npm run typecheck` / `npm run lint` | Pass, 0 errors (127 baseline warnings) |
+| `npm run test:unit` | Full run on the loaded laptop: **10 timeouts at 5 s** (plus 1 knock-on assertion from a timed-out test) in 8 files that this change doesn't touch, except one new test that reloads modules (now given 20 s). **All 8 files (164 tests) pass when run on their own** (3.3 s). Re-run the full suite on a normal machine or in CI |
+| `npm run build` / `npm run build:scripts` | Pass; `nodemailer` in the worker runtime manifest |
+| Outbox MySQL tests (`tests/integration-mysql-outbox`, never run before) | **Pending (DB)**. Needs MySQL at `127.0.0.1:3309/outbox_it` |
+| Real relay to Gmail and Outlook inboxes | **Pending (B)** |
+
+### Engineering actions
+1. **Workspace admin** (Admin console → Apps → Google Workspace → Gmail → Routing → SMTP relay service):
+   - allowed senders: only addresses in your domains;
+   - authentication: require SMTP authentication (use a dedicated account with an app password) and/or restrict to the egress IPs of Cloud Run (needs a static egress IP via Cloud NAT);
+   - require TLS encryption.
+2. **DNS for the sender domain:** SPF `include:_spf.google.com`; enable DKIM signing in the Admin console and publish the key; DMARC record (start with `p=none` and reporting, then tighten).
+3. Store `SMTP_PASSWORD` in Secret Manager; mount it on **web and worker**. Decide who owns and rotates the relay account (open decision).
+4. **Rebuild the worker image** and run the outbox worker as a Cloud Run Job on a schedule, or a worker pool. Images built before this change lack the SMTP provider and the outbox graceful shutdown.
+5. **Validate:**
+   - each email type (exam credentials, staff invitation, password reset, result notice) arrives in Gmail and Outlook inboxes, not spam, with SPF, DKIM and DMARC "pass" in the headers;
+   - block the relay (wrong host or firewall), send, then restore: messages stay PENDING and are delivered after recovery;
+   - stop the worker normally during a pass: no duplicates.
+
+### Known risks
+- Delivery is at-least-once (existing outbox design): a worker killed after the relay accepted an email but before `SENT` was recorded sends it again.
+- Workspace relay limits (per user, per day) apply. Check that a full cohort's credential emails fit; split sends across the day if not.
+- Templates' own from-addresses are no longer used as the sender (they become Reply-To). Senders who expect replies to a different address should set the template's reply-to.
+
+---
+
 ## Deferred validation
 
 Run these when a MySQL 8.4 server is available: Docker on a machine with ≥ 8 GB of free RAM, a native MySQL 8.4 install, or CI.
@@ -237,4 +300,6 @@ Run these when a MySQL 8.4 server is available: Docker on a machine with ≥ 8 G
 | Full unit suite on a normal machine | `npm run test:unit` (expect all to pass; 1,392 after WP2) | Dev / CI |
 | WP6 burst tests (50/80/100/200) | `npx vitest run --project integration tests/integration/exam-start-concurrency.test.ts tests/integration/submission-reliability.test.ts` | Dev |
 | WP4 real ClamAV | EICAR, clean 50 MB, clamd stopped (see WP4 engineering step 4) | Dev / DevOps |
+| WP3 outbox on MySQL | `tests/integration-mysql-outbox` against `127.0.0.1:3309/outbox_it` (see `docs/deployment/HANDOVER.md`) | Dev |
+| WP3 real relay | Step 5 of WP3 engineering actions | DevOps |
 | WP2 throttle tests | `security-hardening`, `auth-actions`, `security-phase2` integration files | Dev |

@@ -15,6 +15,8 @@ const state = vi.hoisted(() => ({
   /** Called inside provider.send, e.g. to take a lease over or request shutdown mid-send. */
   duringSend: null as null | ((to: string) => void | Promise<void>),
   sent: [] as string[],
+  /** The provider's outcome per recipient (default: SENT). */
+  outcome: null as null | ((to: string) => Record<string, unknown>),
 }));
 
 function matches(row: Row, where: Record<string, unknown>): boolean {
@@ -73,7 +75,7 @@ vi.mock("@/server/email/index", () => ({
     send: async (message: { to: string }) => {
       await state.duringSend?.(message.to);
       state.sent.push(message.to);
-      return { status: "SENT", messageId: `msg-${message.to}` };
+      return state.outcome?.(message.to) ?? { status: "SENT", messageId: `msg-${message.to}` };
     },
   }),
 }));
@@ -94,6 +96,7 @@ beforeEach(() => {
   state.rows.clear();
   state.duringSend = null;
   state.sent.length = 0;
+  state.outcome = null;
 });
 
 describe("deliverPendingEmails: shutdown and hand-back", () => {
@@ -184,5 +187,31 @@ describe("deliverPendingEmails: ownership fencing", () => {
     expect(run).toMatchObject({ sent: 1, handedBack: 1 });
     expect(row("log-2")).toMatchObject({ status: "PENDING", attempts: 0, lockedUntil: null });
     expect(row("log-3")).toMatchObject({ status: "SENDING", attempts: 2, lockedUntil: otherLease });
+  });
+});
+
+describe("deliverPendingEmails: provider failures (WP3)", () => {
+  it("a transient failure (e.g. SMTP 4xx, relay down) goes back to PENDING with backoff", async () => {
+    seed(1);
+    state.outcome = () => ({ status: "FAILED", error: "SMTP 421: try again later" });
+    const run = await deliverPendingEmails({ now: T0 });
+    expect(run).toMatchObject({ retrying: 1, failed: 0 });
+    expect(row("log-1")).toMatchObject({ status: "PENDING", attempts: 1, lockedUntil: null, error: "SMTP 421: try again later" });
+    expect((row("log-1").nextAttemptAt as Date).getTime()).toBe(T0.getTime() + 60_000);
+  });
+
+  it("a permanent failure (SMTP 5xx: recipient refused) is FAILED at once, never retried", async () => {
+    seed(1);
+    state.outcome = () => ({ status: "FAILED", error: "SMTP 550: no such user", permanent: true });
+    const run = await deliverPendingEmails({ now: T0 });
+    expect(run).toMatchObject({ retrying: 0, failed: 1 });
+    expect(row("log-1")).toMatchObject({ status: "FAILED", attempts: 1, error: "SMTP 550: no such user" });
+  });
+
+  it("a transient failure on the last allowed attempt is FAILED (unchanged)", async () => {
+    seed(1, 4);
+    state.outcome = () => ({ status: "FAILED", error: "SMTP ETIMEDOUT" });
+    expect(await deliverPendingEmails({ now: T0 })).toMatchObject({ failed: 1, retrying: 0 });
+    expect(row("log-1")).toMatchObject({ status: "FAILED", attempts: 5 });
   });
 });

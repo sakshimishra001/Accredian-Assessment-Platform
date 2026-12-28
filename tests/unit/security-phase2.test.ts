@@ -76,6 +76,25 @@ describe("environment validation", () => {
     expect(() => parseEnv({ ...PROD_OK, MALWARE_SCANNER: "clamav", CLAMD_HOST: "clamd", CLAMD_SCAN_TIMEOUT_MS: "10" })).toThrow(/CLAMD_SCAN_TIMEOUT_MS/);
   });
 
+  it("WP3 SMTP: accepted in production with host and sender; credentials as a pair; no unencrypted SMTP in production; never echoes the password", () => {
+    const smtp = { ...PROD_OK, EMAIL_PROVIDER: "smtp", SMTP_HOST: "smtp-relay.gmail.com", SMTP_FROM: "noreply@example.org" };
+    expect(parseEnv(smtp)).toMatchObject({ EMAIL_PROVIDER: "smtp", SMTP_PORT: 587, SMTP_TLS: "starttls", SMTP_TIMEOUT_MS: 20_000 });
+    expect(parseEnv({ ...smtp, SMTP_USER: "relay@example.org", SMTP_PASSWORD: "app-pass" })).toMatchObject({ SMTP_USER: "relay@example.org" });
+    expect(() => parseEnv({ ...smtp, SMTP_HOST: undefined })).toThrow(/SMTP_HOST/);
+    expect(() => parseEnv({ ...smtp, SMTP_FROM: undefined })).toThrow(/SMTP_FROM/);
+    expect(() => parseEnv({ ...smtp, SMTP_FROM: "not-an-address" })).toThrow(/SMTP_FROM/);
+    expect(() => parseEnv({ ...smtp, SMTP_TLS: "none" })).toThrow(/SMTP_TLS "none"/);
+    expect(() => parseEnv({ ...smtp, SMTP_TIMEOUT_MS: "600000" })).toThrow(/SMTP_TIMEOUT_MS/);
+    let message = "";
+    try {
+      parseEnv({ ...smtp, SMTP_PASSWORD: "only-the-password-s3cret" });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toMatch(/SMTP_USER and SMTP_PASSWORD/);
+    expect(message).not.toContain("only-the-password-s3cret");
+  });
+
   it("the option-token key: required in production, at least 32 bytes (hex or base64) wherever it is set, never echoed", () => {
     const weak = "short-but-not-32-bytes";
     let message = "";

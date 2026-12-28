@@ -82,7 +82,11 @@ Give the `web` and `worker` containers the **same** environment. Both validate i
 | `STORAGE_LOCAL_DIR` | with `local` | `/app/storage`. Mount a persistent volume there, writable by uid 1000 (see [Persistent storage](#persistent-storage-and-gcs)). |
 | `REDIS_DRIVER` | multi-instance: **yes** | `upstash` (see [Redis](#redis)). `memory` only for a single web instance. |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `REDIS_KEY_PREFIX` | with `upstash` | `REDIS_KEY_PREFIX` must differ between environments sharing one Redis. |
-| `EMAIL_PROVIDER` | **yes** | `outbox`: emails are **recorded, not sent**. No email provider is integrated yet. |
+| `EMAIL_PROVIDER` | **yes** | `smtp` (required for real learners): sent through the SMTP relay below. `outbox`: emails are **recorded, not sent**. |
+| `SMTP_HOST`, `SMTP_FROM` | with `smtp` | Relay host (`smtp-relay.gmail.com` for Google Workspace) and the From address (e.g. `noreply@your-domain`, allowed by the relay). |
+| `SMTP_PORT`, `SMTP_TLS` | no (587, `starttls`) | `starttls` requires the STARTTLS upgrade (no plaintext fallback); `implicit` for port 465; `none` is refused in production. |
+| `SMTP_USER`, `SMTP_PASSWORD` | if the relay requires SMTP authentication | Set together. The password is a **secret** (Secret Manager). Needed by the **web and worker** services (both deliver). |
+| `SMTP_TIMEOUT_MS` | no (20000) | Per-send connection and inactivity limit. |
 | `MALWARE_SCANNER` | **yes** | `clamav` (required for real learners): every upload is scanned by clamd; infected files are refused and audited; if clamd can't answer, the upload is refused (503, "try again"). `none`: uploads are recorded as not scanned. |
 | `CLAMD_HOST`, `CLAMD_PORT` | with `clamav` | clamd's TCP address (port default 3310). Must be reachable from the web service (uploads are scanned there; the worker never scans). |
 | `CLAMD_CONNECT_TIMEOUT_MS`, `CLAMD_SCAN_TIMEOUT_MS` | no (3000, 60000) | Connection and whole-scan time limits. |
@@ -172,7 +176,7 @@ Details: `docs/implementation/jobs/JOB_WORKER.md`.
 
 ### Email outbox worker (optional, not required)
 
-`dist/scripts/outbox-worker.mjs` (in the worker image) processes queued emails. With `EMAIL_PROVIDER=outbox` (the only production value today), **no email is sent**: messages are only recorded. Running it adds nothing until an email provider is integrated, so it is not a required service.
+`dist/scripts/outbox-worker.mjs` (in the worker image) processes queued emails. With `EMAIL_PROVIDER=smtp` it delivers queued emails and retries failures (web requests also start delivery right after responding), so it is a **required service** for real learners. With `EMAIL_PROVIDER=outbox`, **no email is sent**: messages are only recorded. **Rebuild the worker image**: images built before this change lack the SMTP provider and the outbox graceful shutdown.
 
 ```sh
 # one pass, then exit (0 on success)

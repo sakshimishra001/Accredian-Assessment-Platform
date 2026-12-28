@@ -180,7 +180,24 @@ const envSchema = z.object({
    * Email delivery. "outbox" records every email without sending it (no email service yet);
    * "test" also keeps them in memory for tests. A real provider can be added behind the same interface.
    */
-  EMAIL_PROVIDER: z.enum(["outbox", "test"]).optional(),
+  EMAIL_PROVIDER: z.enum(["outbox", "smtp", "test"]).optional(),
+  /** SMTP relay host (EMAIL_PROVIDER "smtp"), e.g. smtp-relay.gmail.com for Google Workspace. */
+  SMTP_HOST: z.string().trim().min(1).optional(),
+  /** SMTP port: 587 (default, STARTTLS) or 465 (implicit TLS). */
+  SMTP_PORT: z.coerce.number().int().min(1).max(65_535).default(587),
+  /**
+   * Encryption: "starttls" (default; the connection must be upgraded with STARTTLS, or the send fails),
+   * "implicit" (TLS from the start, port 465) or "none" (local mail catchers only; refused in production).
+   */
+  SMTP_TLS: z.enum(["starttls", "implicit", "none"], { error: 'SMTP_TLS must be "starttls", "implicit" or "none"' }).default("starttls"),
+  /** SMTP authentication user (Workspace relay with "Require SMTP Authentication"). Set with SMTP_PASSWORD. */
+  SMTP_USER: z.string().trim().min(1).optional(),
+  /** SMTP authentication password (a Workspace app password). Secret: never logged or echoed. */
+  SMTP_PASSWORD: z.string().min(1).optional(),
+  /** The address every email is sent from, e.g. noreply@your-domain (must be allowed by the relay). */
+  SMTP_FROM: z.email({ error: "SMTP_FROM must be an email address" }).optional(),
+  /** Connection, greeting and inactivity limit per SMTP send. Far below the outbox lease (5 minutes). */
+  SMTP_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(20_000),
   /** Malware scanning of uploads: "none" (files are recorded as not scanned) or "test" (tests only). */
   MALWARE_SCANNER: z.enum(["none", "clamav", "test"]).optional(),
   /** clamd's address (MALWARE_SCANNER "clamav"): a host name or IP reachable from the app over TCP. */
@@ -243,6 +260,12 @@ const envSchema = z.object({
       }
     }
   }
+  // SMTP needs a host and a sender; credentials come as a pair (never echoed: the password is secret).
+  if (v.EMAIL_PROVIDER === "smtp") {
+    if (!v.SMTP_HOST) ctx.addIssue({ code: "custom", path: ["SMTP_HOST"], message: 'required when EMAIL_PROVIDER is "smtp" (e.g. smtp-relay.gmail.com)' });
+    if (!v.SMTP_FROM) ctx.addIssue({ code: "custom", path: ["SMTP_FROM"], message: 'required when EMAIL_PROVIDER is "smtp" (e.g. noreply@your-domain)' });
+    if (!!v.SMTP_USER !== !!v.SMTP_PASSWORD) ctx.addIssue({ code: "custom", path: ["SMTP_USER"], message: "SMTP_USER and SMTP_PASSWORD must be set together" });
+  }
   // ClamAV needs clamd's address.
   if (v.MALWARE_SCANNER === "clamav" && !v.CLAMD_HOST) {
     ctx.addIssue({ code: "custom", path: ["CLAMD_HOST"], message: 'required when MALWARE_SCANNER is "clamav": the host name or IP of the clamd service' });
@@ -286,7 +309,7 @@ export type Env = Omit<Raw, "STORAGE_DRIVER" | "STORAGE_READ_DRIVERS" | "SUPABAS
   /** Additional read-only drivers (never includes STORAGE_DRIVER itself). */
   STORAGE_READ_DRIVERS: Exclude<StorageDriverName, "memory">[];
   SUPABASE_STORAGE_BUCKET: string;
-  EMAIL_PROVIDER: "outbox" | "test";
+  EMAIL_PROVIDER: "outbox" | "smtp" | "test";
   MALWARE_SCANNER: "none" | "clamav" | "test";
   APP_URL: string;
   TRUST_PROXY: boolean;
@@ -328,8 +351,9 @@ export function productionIssues(raw: Raw): string[] {
   }
   if (raw.GCS_API_ENDPOINT) issues.push("GCS_API_ENDPOINT is for a local emulator only and is not allowed in production.");
   if (raw.STORAGE_EMULATOR_HOST) issues.push("STORAGE_EMULATOR_HOST redirects Google Cloud Storage to an emulator and is not allowed in production.");
-  if (!raw.EMAIL_PROVIDER) issues.push('EMAIL_PROVIDER is required in production ("outbox" records emails without sending them).');
+  if (!raw.EMAIL_PROVIDER) issues.push('EMAIL_PROVIDER is required in production ("smtp"; "outbox" records emails without sending them).');
   else if (raw.EMAIL_PROVIDER === "test") issues.push('EMAIL_PROVIDER "test" is for tests only.');
+  else if (raw.EMAIL_PROVIDER === "smtp" && raw.SMTP_TLS === "none") issues.push('SMTP_TLS "none" sends email unencrypted and is for local mail catchers only; use "starttls" or "implicit" in production.');
   if (!raw.MALWARE_SCANNER) issues.push('MALWARE_SCANNER is required in production ("clamav"; "none" records uploads as not scanned).');
   else if (raw.MALWARE_SCANNER === "test") issues.push('MALWARE_SCANNER "test" is for tests only.');
   if (!raw.TRUST_PROXY) issues.push('TRUST_PROXY is required in production ("true" only behind a proxy that sets X-Forwarded-For).');

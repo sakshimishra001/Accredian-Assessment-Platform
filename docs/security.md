@@ -14,7 +14,7 @@ value), unless all of these are set explicitly:
 | `APP_URL` | Required; `https://`, not localhost. |
 | `STORAGE_DRIVER` | Required; `local` (the in-memory driver is for tests only). |
 | `STORAGE_LOCAL_DIR` | Required with `local`; an absolute path, outside synced folders. |
-| `EMAIL_PROVIDER` | Required; `outbox` (records emails, sends nothing — no email service is connected yet). `test` is refused. |
+| `EMAIL_PROVIDER` | Required; `smtp` for production (Google Workspace SMTP relay; `SMTP_*` settings). `outbox` records emails and sends nothing. `test` is refused. |
 | `MALWARE_SCANNER` | Required; `clamav` for production (see below). `none` stores uploads unscanned; `test` is refused. |
 | `TRUST_PROXY` | Required; `true` only behind a reverse proxy that sets `X-Forwarded-For` itself. |
 | `TRUST_PROXY_HOPS` | Default 1. The client IP is the `X-Forwarded-For` entry this many positions from the right; client-supplied entries to its left are ignored (forged headers can't bypass per-IP sign-in throttling or falsify audit IPs). |
@@ -109,6 +109,12 @@ Run it alongside the web server in production. Workers claim rows atomically (se
 failure is retried with backoff (1, 2, 4, 8 minutes … up to 5 attempts) and then marked `FAILED`; a row
 abandoned by a crashed worker is taken over after 5 minutes. With `EMAIL_PROVIDER=outbox` nothing is
 sent and rows end as "Not delivered".
+
+With `EMAIL_PROVIDER=smtp` (`src/server/email/smtp.ts`) every email is sent From `SMTP_FROM`; the
+template's display name is kept and its own address becomes Reply-To. STARTTLS is required (TLS 1.2+,
+certificate verified; no plaintext fallback). A 4xx reply, a network/TLS failure, a timeout or an
+authentication failure is retried; a 5xx refusal (e.g. unknown recipient) is `FAILED` at once. The
+SMTP password is never logged or stored; stored errors hold the relay's reply text only.
 
 ## Audit log
 

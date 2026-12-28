@@ -14,7 +14,8 @@ import { charCount, fitSubject, PROVIDER_MESSAGE_ID_MAX_CHARS, SUBJECT_MAX_CHARS
  *
  * Workers claim rows atomically (FOR UPDATE SKIP LOCKED), marking them SENDING with a lease
  * (lockedUntil); a row whose worker died is taken over once its lease has passed. A provider failure
- * is retried with exponential backoff up to OUTBOX_MAX_ATTEMPTS, then the row is FAILED. "outbox"
+ * is retried with exponential backoff up to OUTBOX_MAX_ATTEMPTS, then the row is FAILED; a permanent
+ * refusal (e.g. the relay rejected the recipient with a 5xx) is FAILED at once. "outbox"
  * (no email service) records NOT_DELIVERED.
  *
  * Ownership (fencing): a claim's lockedUntil is its token. A row can only be claimed again after
@@ -210,7 +211,7 @@ export async function deliverPendingEmails(options: DeliveryOptions = {}): Promi
     } else if (outcome.status === "NOT_DELIVERED") {
       kind = "notDelivered";
       data = { ...done, status: DeliveryStatus.NOT_DELIVERED, error: outcome.reason };
-    } else if (row.attempts >= OUTBOX_MAX_ATTEMPTS) {
+    } else if (outcome.permanent || row.attempts >= OUTBOX_MAX_ATTEMPTS) {
       kind = "failed";
       data = { ...done, status: DeliveryStatus.FAILED, error: outcome.error.slice(0, 1000) };
     } else {

@@ -151,5 +151,6 @@ describe("scanFile: the agreed outage rule (refuse, never store unscanned)", () 
     vi.doUnmock("@/server/files/scan");
     vi.doUnmock("@/server/audit");
     vi.doUnmock("@/server/db");
-  });
+    // Reloads the file service's whole module graph (vi.resetModules): slower than a plain unit test.
+  }, 20_000);
 });
