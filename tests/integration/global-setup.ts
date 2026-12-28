@@ -13,12 +13,20 @@ import { getTestDatabaseUrl } from "./test-database";
 export default function setup(): Promise<void> {
   // The URL guard throws synchronously, before anything runs.
   const url = getTestDatabaseUrl();
-  return setupMysql(url).catch((error: unknown) => {
-    // Vitest 5 can crash while source-mapping a global-setup error ("code.charCodeAt is not a
-    // function"), which hides it; print it plainly first.
-    console.error("Integration global setup failed:", error instanceof Error ? (error.stack ?? error.message) : error);
-    throw error;
-  });
+  // Vitest 5's module runner rewrites stack traces in global setup and crashes on any error created
+  // there ("code.charCodeAt is not a function"), hiding the real one. Use Node's own stack formatting
+  // while the setup runs, then put the runner's back.
+  const prepare = Error.prepareStackTrace;
+  (Error as { prepareStackTrace?: unknown }).prepareStackTrace = undefined;
+  return setupMysql(url)
+    .catch((error: unknown) => {
+      const e = error as { name?: unknown; code?: unknown; message?: unknown };
+      console.error(`Integration global setup failed: ${String(e?.name)} ${String(e?.code ?? "")} ${String(e?.message ?? error)}`);
+      throw error;
+    })
+    .finally(() => {
+      Error.prepareStackTrace = prepare;
+    });
 }
 
 async function setupMysql(url: string): Promise<void> {
