@@ -3,7 +3,7 @@ import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import { SESSION_COOKIE_NAME } from "@/lib/auth/constants";
 import { env } from "../env";
-import { validIpAddress } from "./client-ip";
+import { clientIpFromForwardedFor, validIpAddress } from "./client-ip";
 import { validateSessionToken, type RequestMeta, type SessionUser } from "./session";
 
 export async function readSessionToken(): Promise<string | undefined> {
@@ -30,16 +30,26 @@ export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
 });
 
 /**
- * Client IP and user agent for throttling and audit. The IP comes from X-Forwarded-For (first hop)
- * only when TRUST_PROXY is set — i.e. a reverse proxy in front of the app sets that header itself.
- * Otherwise a client could forge it, so no IP is recorded (and only per-account throttling applies).
+ * Client IP and user agent for throttling and audit. Headers are read only when TRUST_PROXY is set,
+ * i.e. a reverse proxy in front of the app adds X-Forwarded-For itself; otherwise a client could
+ * forge them, so no IP is recorded (and only per-account throttling applies).
+ *
+ * The IP is the X-Forwarded-For entry TRUST_PROXY_HOPS positions from the right: the address our
+ * own outermost proxy saw. Entries further left are client-supplied and ignored, so a forged
+ * header can't change the recorded address. X-Real-IP is used only when X-Forwarded-For is absent
+ * (a proxy that sets X-Real-IP instead).
  */
 export async function getRequestMeta(): Promise<RequestMeta> {
   const h = await headers();
-  const forwarded = env().TRUST_PROXY ? h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") : null;
+  const e = env();
+  const forwardedFor = h.get("x-forwarded-for");
+  let ipAddress: string | null = null;
+  if (e.TRUST_PROXY) {
+    ipAddress = forwardedFor !== null ? clientIpFromForwardedFor(forwardedFor, e.TRUST_PROXY_HOPS) : validIpAddress(h.get("x-real-ip"));
+  }
   return {
     // Only a valid IPv4/IPv6 address is used or stored; anything else (a malformed header) is null.
-    ipAddress: validIpAddress(forwarded),
+    ipAddress,
     userAgent: h.get("user-agent"),
   };
 }

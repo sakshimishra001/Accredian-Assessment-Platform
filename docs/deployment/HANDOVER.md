@@ -172,9 +172,8 @@ Supply secrets through the platform's secret store, never as build arguments or 
   - a migration account with DDL, in `MYSQL_DIRECT_URL`.
   - The minimal runtime grant wasn't tested: local verification used one account with all privileges on the database. Test the reduced grant in staging.
 - **`X-Forwarded-For`** (relevant to `TRUST_PROXY`):
-  - The app records the first entry as the client IP, for rate limiting, login throttling and audit records.
-  - The load balancer must overwrite a client-supplied header. If it appends instead, clients can choose their recorded IP and spread past per-IP limits.
-  - **DevOps:** confirm your proxy's behaviour.
+  - Since WP2 (December 2026) the app takes the entry `TRUST_PROXY_HOPS` positions from the **right** (default 1) as the client IP, for login throttling and audit records. Client-supplied entries to its left are ignored, so proxies that append (as Google's front ends do) are safe.
+  - **DevOps:** set `TRUST_PROXY_HOPS` to the number of proxies that append (1 for Cloud Run alone, 2 behind an external Application Load Balancer) and confirm on staging with a forged header. See `docs/handover/P0-PRODUCTION-HANDOVER.md` (WP2).
 
 **Migrations and ordering**
 1. Take an on-demand database backup. Required before any `deploy` with pending migrations.

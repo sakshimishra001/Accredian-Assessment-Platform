@@ -17,6 +17,7 @@ value), unless all of these are set explicitly:
 | `EMAIL_PROVIDER` | Required; `outbox` (records emails, sends nothing — no email service is connected yet). `test` is refused. |
 | `MALWARE_SCANNER` | Required; `none` until a scanning engine is connected (see below). `test` is refused. |
 | `TRUST_PROXY` | Required; `true` only behind a reverse proxy that sets `X-Forwarded-For` itself. |
+| `TRUST_PROXY_HOPS` | Default 1. The client IP is the `X-Forwarded-For` entry this many positions from the right; client-supplied entries to its left are ignored (forged headers can't bypass per-IP sign-in throttling or falsify audit IPs). |
 
 Development and tests keep local defaults (`.env.example` documents every setting).
 

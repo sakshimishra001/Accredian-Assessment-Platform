@@ -15,3 +15,25 @@ export function validIpAddress(raw: string | null | undefined): string | null {
   if (!value || value.length > MAX_IP_CHARS) return null;
   return isIP(value) ? value : null;
 }
+
+/** The most proxies the app can be configured to sit behind (TRUST_PROXY_HOPS). */
+export const MAX_TRUSTED_PROXY_HOPS = 10;
+
+/**
+ * The client IP from an X-Forwarded-For value, counting `hops` entries from the right.
+ *
+ * Each proxy appends the address it received the request from, so the right-most entries are
+ * written by our own proxies and everything to their left is whatever the client sent. With one
+ * trusted proxy (hops = 1, e.g. Cloud Run's front end or a local Caddy) the client IP is the last
+ * entry; behind a load balancer in front of that it is the second from the right (hops = 2), and
+ * so on. Taking the first entry instead would let a client choose its recorded address.
+ *
+ * Returns null when the header has fewer entries than trusted hops (it did not pass through all
+ * of our proxies), or when the chosen entry isn't a valid IPv4/IPv6 address.
+ */
+export function clientIpFromForwardedFor(header: string | null | undefined, hops: number): string | null {
+  if (!header || !Number.isInteger(hops) || hops < 1 || hops > MAX_TRUSTED_PROXY_HOPS) return null;
+  const entries = header.split(",").map((e) => e.trim());
+  if (entries.length < hops) return null;
+  return validIpAddress(entries[entries.length - hops]);
+}

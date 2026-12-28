@@ -50,6 +50,12 @@ describe("environment validation", () => {
     expect(parseEnv(PROD_OK)).toMatchObject({ APP_URL: PROD_OK.APP_URL, TRUST_PROXY: true, EMAIL_PROVIDER: "outbox" });
   });
 
+  it("TRUST_PROXY_HOPS: defaults to 1, accepts 1-10, refuses anything else", () => {
+    expect(parseEnv(PROD_OK)).toMatchObject({ TRUST_PROXY_HOPS: 1 });
+    expect(parseEnv({ ...PROD_OK, TRUST_PROXY_HOPS: "2" })).toMatchObject({ TRUST_PROXY_HOPS: 2 });
+    for (const bad of ["0", "11", "1.5", "-1", "two"]) expect(() => parseEnv({ ...PROD_OK, TRUST_PROXY_HOPS: bad })).toThrow(/TRUST_PROXY_HOPS/);
+  });
+
   it("the option-token key: required in production, at least 32 bytes (hex or base64) wherever it is set, never echoed", () => {
     const weak = "short-but-not-32-bytes";
     let message = "";

@@ -17,7 +17,7 @@ Environment variables are listed by **name only**. Never commit values.
 | WP | Blocker | Status on our side | Engineering still needed |
 |---|---|---|---|
 | WP1 | Vulnerable dependencies | Code done; quick checks pass; **DB tests pending** | Rebuild images |
-| WP2 | Client IP from forged `X-Forwarded-For` | _in progress_ | Confirm hop count on Cloud Run |
+| WP2 | Client IP from forged `X-Forwarded-For` | **Done locally** (A); staging check pending (B) | Set `TRUST_PROXY_HOPS`, confirm on Cloud Run |
 | WP3 | Email delivery | _not started_ | Workspace relay, SPF/DKIM/DMARC |
 | WP4 | Malware scanning | _not started_ | ClamAV service on GCP |
 | WP5 | Shared state (Upstash) | _not started_ | Upstash databases, vendor approval |
@@ -80,6 +80,48 @@ The `migrate` image contains the Prisma CLI, so these packages are in that image
 
 ---
 
+## WP2: Trust only the real client address
+
+**Status:** done locally (A). Cloud Run confirmation pending (B).
+
+### Implemented
+- `src/server/auth/client-ip.ts`: new `clientIpFromForwardedFor(header, hops)`. It takes the `X-Forwarded-For` entry `hops` positions from the **right** (the address our own outermost proxy saw). Entries to its left are client-supplied and ignored. It returns null when the header has fewer entries than trusted hops, or when the chosen entry isn't a valid IP address.
+- `src/server/auth/current-user.ts`: `getRequestMeta` uses it. Previously it took the **first** entry, which the client controls. `X-Real-IP` is now used only when `X-Forwarded-For` is absent.
+- `src/server/env.ts`: new `TRUST_PROXY_HOPS` setting (whole number 1–10, default 1), validated with a clear error.
+- Behaviour with `TRUST_PROXY=false` is unchanged: no IP is taken from headers.
+- No schema or migration changes.
+
+### Files changed
+`src/server/auth/client-ip.ts`, `src/server/auth/current-user.ts`, `src/server/env.ts`, `tests/unit/client-ip.test.ts`, `tests/unit/security-phase2.test.ts`, `.env.example`, `docs/deployment/DOCKER.md`, `docs/deployment/HANDOVER.md`, `docs/security.md`.
+
+### Environment variables
+| Name | Required | Notes |
+|---|---|---|
+| `TRUST_PROXY` | yes (production) | Unchanged: `true` only behind a proxy that adds `X-Forwarded-For` |
+| `TRUST_PROXY_HOPS` | no (default 1) | Number of proxies that append to `X-Forwarded-For` |
+
+### Tests executed
+| Check | Result |
+|---|---|
+| New unit tests (`client-ip.test.ts`, `security-phase2.test.ts`) | Pass. Covered: forged prefix ignored; rotating forged prefixes always give the same address; 2 hops; IPv6; too few entries; malformed, empty or port-suffixed right-most entry; invalid hop counts; X-Real-IP ignored when X-Forwarded-For is present; env validation of `TRUST_PROXY_HOPS` |
+| `npm run typecheck` | Pass, 0 errors |
+| `npm run lint` | 0 errors (127 baseline warnings, unchanged) |
+| `npm run test:unit` | **1,392 / 1,392 pass** (75 files) |
+| `npm run build` | Pass |
+| Sign-in throttle integration tests (`security-hardening`, `auth-actions`, `security-phase2`) | **Pending (DB)**. They send a single `X-Forwarded-For` entry, which still resolves to the same address with 1 hop |
+
+### Engineering actions (B)
+1. Decide the hop count for the deployment:
+   - Cloud Run alone (`*.run.app` or a domain mapping): expected `1`.
+   - External Application Load Balancer in front of Cloud Run: expected `2`. Google documents that load balancer's header as `<client-supplied>, <client IP>, <load-balancer IP>`.
+2. On staging, send `curl -H "X-Forwarded-For: 1.2.3.4" https://<staging>/login`, sign in once, and check that the audit log and session record **your real public IP**, not `1.2.3.4` and not a Google address. Adjust `TRUST_PROXY_HOPS` if it doesn't.
+3. Repeat the throttle check: several failed sign-ins with different forged headers must hit the same per-IP limit.
+
+### Known risks
+- A wrong hop count means the app records the wrong IP: too low records a Google proxy address (all users share one throttle bucket), too high records a client-supplied value. The staging check above is required before launch.
+
+---
+
 ## Deferred validation
 
 Run these when a MySQL 8.4 server is available: Docker on a machine with ≥ 8 GB of free RAM, a native MySQL 8.4 install, or CI.
@@ -87,4 +129,5 @@ Run these when a MySQL 8.4 server is available: Docker on a machine with ≥ 8 G
 | Item | Command / procedure | Owner |
 |---|---|---|
 | WP1 driver upgrade | `npm run test:integration` against a disposable MySQL 8.4 database (`MYSQL_TEST_DATABASE_URL`) | Dev |
-| Full unit suite on a normal machine | `npm run test:unit` (expect 1,373 / 1,373) | Dev / CI |
+| Full unit suite on a normal machine | `npm run test:unit` (expect all to pass; 1,392 after WP2) | Dev / CI |
+| WP2 throttle tests | `security-hardening`, `auth-actions`, `security-phase2` integration files | Dev |

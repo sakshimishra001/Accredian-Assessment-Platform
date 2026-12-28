@@ -179,6 +179,18 @@ const envSchema = z.object({
    */
   TRUST_PROXY: z.enum(["true", "false"]).optional(),
   /**
+   * How many proxies in front of the app append to X-Forwarded-For (used only with TRUST_PROXY).
+   * The client IP is the entry this many positions from the right; entries to its left are
+   * client-supplied and ignored. 1 (default): one proxy, e.g. Cloud Run's front end or a local
+   * Caddy. 2: a load balancer in front of that. Confirm on staging (docs/deployment/DOCKER.md).
+   */
+  TRUST_PROXY_HOPS: z.coerce
+    .number({ error: "TRUST_PROXY_HOPS must be a whole number from 1 to 10" })
+    .int({ error: "TRUST_PROXY_HOPS must be a whole number from 1 to 10" })
+    .min(1, { error: "TRUST_PROXY_HOPS must be a whole number from 1 to 10" })
+    .max(10, { error: "TRUST_PROXY_HOPS must be a whole number from 1 to 10" })
+    .default(1),
+  /**
    * Key for the opaque, per-attempt option tokens learners see instead of option ids (HMAC-SHA256).
    * At least 32 random bytes, hex or base64 encoded. Required in production; elsewhere the exam
    * refuses to deliver questions until it is set. Never sent to browsers, logged or echoed. Rotating
