@@ -82,8 +82,8 @@ Web and worker validate their environment at startup. On any problem they exit w
 | `TRUST_PROXY` | `true` behind a load balancer that overwrites `X-Forwarded-For` (see section 4); otherwise `false` | **DevOps input** |
 | `EXAM_OPTION_TOKEN_SECRET` | ≥ 32 random bytes, hex or base64. The same value on every instance. | **DevOps input** (secret) |
 | `STORAGE_DRIVER` | `gcs` (recommended), `supabase` (see below) or `local` (single instance with a persistent volume at `STORAGE_LOCAL_DIR`, writable by uid 1000; see section 7) | **DevOps decision** |
-| `EMAIL_PROVIDER` | `outbox`, the only production value; see section 9 | fixed |
-| `MALWARE_SCANNER` | `none`, the only production value; see section 9 | fixed |
+| `EMAIL_PROVIDER` | `smtp` for real learners (P0 WP3, Google Workspace relay; see `docs/handover/P0-PRODUCTION-HANDOVER.md`); `outbox` records without sending | **DevOps input** |
+| `MALWARE_SCANNER` | `clamav` for real learners (P0 WP4); `none` records uploads as not scanned | **DevOps input** |
 
 ### Required when using GCS (`STORAGE_DRIVER=gcs`)
 
@@ -114,7 +114,7 @@ Limitations:
 
 | Variable | Notes |
 |---|---|
-| `REDIS_DRIVER` | `upstash`. Use `memory` only with a single web instance. |
+| `REDIS_DRIVER` | **Required in production** (P0 WP5). `upstash`; `memory` only with a single web instance. |
 | `UPSTASH_REDIS_REST_URL` | `https://…` REST URL. **DevOps input** |
 | `UPSTASH_REDIS_REST_TOKEN` | **DevOps input** (secret) |
 | `REDIS_KEY_PREFIX` (optional) | For example `aap:prod`. Must differ between environments sharing one Redis. Allowed: letters, digits, `:` `_` `-`; must not end with `:`. |

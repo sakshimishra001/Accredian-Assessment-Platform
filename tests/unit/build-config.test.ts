@@ -166,7 +166,7 @@ describe("database commands (package.json, Prisma config)", LOADS_CONFIG, () => 
 
 describe("scripts/build-scripts.mjs (compiled production scripts)", () => {
   it("compiles the worker and admin bootstrap with tsconfig.json", () => {
-    expect(Object.keys(ENTRY_POINTS).sort()).toEqual(["create-admin", "job-worker", "outbox-worker"]);
+    expect(Object.keys(ENTRY_POINTS).sort()).toEqual(["create-admin", "job-worker", "ops-check", "outbox-worker"]);
     const options = buildOptions(new Set()) as { tsconfig: string; format: string; platform: string; bundle: boolean };
     expect(path.basename(options.tsconfig)).toBe("tsconfig.json");
     expect(options).toMatchObject({ format: "esm", platform: "node", bundle: true });

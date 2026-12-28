@@ -7,6 +7,7 @@
  *   node dist/scripts/job-worker.mjs          (npm run jobs:start)
  *   node dist/scripts/outbox-worker.mjs       (npm run outbox:start)
  *   node dist/scripts/create-admin.mjs …      (npm run staff:create-admin:start -- --email … --name …)
+ *   node dist/scripts/ops-check.mjs           (npm run ops:check:start)
  *
  * Application code is bundled; npm packages stay external and must be production `dependencies` —
  * the build fails otherwise, so a production install (npm ci --omit=dev) can run the output without
@@ -22,7 +23,7 @@ const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("..", import.meta.url));
 
 /** The scripts a production image runs. */
-export const ENTRY_POINTS = { "job-worker": "scripts/job-worker.ts", "outbox-worker": "scripts/outbox-worker.ts", "create-admin": "scripts/create-admin.ts" };
+export const ENTRY_POINTS = { "job-worker": "scripts/job-worker.ts", "outbox-worker": "scripts/outbox-worker.ts", "create-admin": "scripts/create-admin.ts", "ops-check": "scripts/ops-check.ts" };
 export const OUT_DIR = "dist/scripts";
 /**
  * Written next to the scripts: the npm packages they load at run time, with the version ranges from

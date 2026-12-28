@@ -34,6 +34,8 @@
     "jobs:start": "node --conditions=react-server --enable-source-maps dist/scripts/job-worker.mjs",
     "outbox:work": "tsx --conditions=react-server scripts/outbox-worker.ts",
     "outbox:start": "node --conditions=react-server --enable-source-maps dist/scripts/outbox-worker.mjs",
+    "ops:check": "tsx --conditions=react-server scripts/ops-check.ts",
+    "ops:check:start": "node --conditions=react-server --enable-source-maps dist/scripts/ops-check.mjs",
     "dev:exam-password": "tsx --conditions=react-server scripts/dev-exam-password.ts",
     "dev:learner-password": "tsx --conditions=react-server scripts/dev-exam-password.ts",
     "postinstall": "prisma generate && node scripts/copy-mediapipe-assets.mjs"

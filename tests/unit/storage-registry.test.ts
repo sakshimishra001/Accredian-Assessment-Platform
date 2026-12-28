@@ -341,6 +341,7 @@ describe("GCS configuration", () => {
     DATABASE_URL: "mysql://u:p@db.internal:3306/assessment",
     APP_URL: "https://assessments.example.org",
     EMAIL_PROVIDER: "outbox",
+    REDIS_DRIVER: "memory",
     MALWARE_SCANNER: "none",
     TRUST_PROXY: "true",
     EXAM_OPTION_TOKEN_SECRET: "cd".repeat(32),

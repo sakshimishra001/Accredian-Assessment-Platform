@@ -19,7 +19,8 @@ import { MemoryRateLimitStore, type RateLimitStore, type ThrottlePolicy } from "
 import { createFallbackRateLimitStore, RedisRateLimitStore } from "@/server/security/redis-rate-limit";
 import { decodeExamSections, EXAM_CONTENT_TTL_MS, examContentKey, examSectionsFor } from "@/server/services/exam-content-cache";
 import type { ExamSection } from "@/server/services/attempts";
-import { upstashOverFakeRest } from "../support/fake-upstash-rest";
+import { FAKE_UPSTASH_TOKEN, FAKE_UPSTASH_URL, upstashOverFakeRest } from "../support/fake-upstash-rest";
+import { createUpstashRedis } from "@/server/redis/upstash";
 
 const SEC = 1000;
 const MIN = 60 * SEC;
@@ -173,6 +174,42 @@ describe("sign-in throttle on Redis", () => {
     expect(wire).not.toMatch(/alice|example\.com|203\.0\.113\.9|198\.51\.100\.1/i);
     const digest = createHash("sha256").update("alice@example.com").digest("hex").slice(0, 32);
     expect(wire).toContain(`staff:${digest}`);
+  });
+});
+
+describe("WP5: two web instances share one sign-in throttle through Upstash", () => {
+  it("failures recorded on instance A lock the account on instance B; success on B clears it for A", async () => {
+    const u = upstashOverFakeRest();
+    // Two separate clients and stores on the same Upstash database, as two Cloud Run instances have.
+    const instanceA = new RedisRateLimitStore(u.client);
+    const instanceB = new RedisRateLimitStore(createUpstashRedis({ url: FAKE_UPSTASH_URL, token: FAKE_UPSTASH_TOKEN, timeoutMs: 500 }));
+
+    resetLoginThrottle(instanceA);
+    for (let i = 0; i < 6; i++) await recordLoginFailure("exam", "carol@example.com", "198.51.100.4", u.now());
+    expect(await loginRetryAfter("exam", "carol@example.com", "198.51.100.4", u.now())).toBe(30 * SEC);
+
+    resetLoginThrottle(instanceB);
+    expect(await loginRetryAfter("exam", "carol@example.com", "198.51.100.4", u.now())).toBe(30 * SEC); // shared, not per instance
+    // A different account on B is unaffected.
+    expect(await loginRetryAfter("exam", "dave@example.com", "198.51.100.4", u.now())).toBe(0);
+
+    u.advance(30 * SEC);
+    await recordLoginSuccess("exam", "carol@example.com", "198.51.100.4");
+    resetLoginThrottle(instanceA);
+    expect(await loginRetryAfter("exam", "carol@example.com", "198.51.100.4", u.now())).toBe(0);
+    resetLoginThrottle();
+  });
+
+  it("the same lock is not shared with memory stores (why production must not run several instances on REDIS_DRIVER=memory)", async () => {
+    const instanceA = new MemoryRateLimitStore();
+    const instanceB = new MemoryRateLimitStore();
+    const now = 1_000_000;
+    resetLoginThrottle(instanceA);
+    for (let i = 0; i < 6; i++) await recordLoginFailure("exam", "erin@example.com", "198.51.100.5", now);
+    expect(await loginRetryAfter("exam", "erin@example.com", "198.51.100.5", now)).toBe(30 * SEC);
+    resetLoginThrottle(instanceB);
+    expect(await loginRetryAfter("exam", "erin@example.com", "198.51.100.5", now)).toBe(0);
+    resetLoginThrottle();
   });
 });
 

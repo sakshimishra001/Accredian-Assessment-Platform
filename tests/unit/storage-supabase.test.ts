@@ -90,6 +90,7 @@ describe("Supabase storage settings", () => {
     DATABASE_URL: DB,
     APP_URL: "https://assessments.example.org",
     EMAIL_PROVIDER: "outbox",
+    REDIS_DRIVER: "memory",
     MALWARE_SCANNER: "none",
     TRUST_PROXY: "true",
     STORAGE_DRIVER: "supabase",

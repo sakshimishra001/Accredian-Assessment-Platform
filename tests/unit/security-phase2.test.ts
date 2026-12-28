@@ -15,6 +15,7 @@ const PROD_OK = {
   STORAGE_DRIVER: "local",
   STORAGE_LOCAL_DIR: "/var/lib/assessment/files",
   EMAIL_PROVIDER: "outbox",
+  REDIS_DRIVER: "memory",
   MALWARE_SCANNER: "none",
   TRUST_PROXY: "true",
   EXAM_OPTION_TOKEN_SECRET: "ab".repeat(32),
@@ -61,6 +62,23 @@ describe("environment validation", () => {
     expect(parseEnv({ ...PROD_OK, DB_TX_MAX_WAIT_MS: "5000", DB_TX_TIMEOUT_MS: "30000" })).toMatchObject({ DB_TX_MAX_WAIT_MS: 5000, DB_TX_TIMEOUT_MS: 30_000 });
     for (const bad of ["999", "10001", "abc"]) expect(() => parseEnv({ ...PROD_OK, DB_TX_MAX_WAIT_MS: bad })).toThrow(/DB_TX_MAX_WAIT_MS/);
     for (const bad of ["999", "120001"]) expect(() => parseEnv({ ...PROD_OK, DB_TX_TIMEOUT_MS: bad })).toThrow(/DB_TX_TIMEOUT_MS/);
+  });
+
+  it("WP5 shared state: production must choose REDIS_DRIVER explicitly; memory elsewhere by default", () => {
+    const noRedis: Record<string, string> = { ...PROD_OK };
+    delete noRedis.REDIS_DRIVER;
+    expect(() => parseEnv(noRedis)).toThrow(/REDIS_DRIVER is required in production/);
+    expect(parseEnv(PROD_OK)).toMatchObject({ REDIS_DRIVER: "memory" });
+    expect(parseEnv({ NODE_ENV: "development", DATABASE_URL: "mysql://u:p@localhost:3306/assessment_dev" })).toMatchObject({ REDIS_DRIVER: "memory" });
+    expect(() => parseEnv({ ...PROD_OK, REDIS_DRIVER: "upstash" })).toThrow(/UPSTASH_REDIS_REST_URL/);
+    const secret = "AXyz-secret-token";
+    const e = parseEnv({ ...PROD_OK, REDIS_DRIVER: "upstash", UPSTASH_REDIS_REST_URL: "https://eu1-example.upstash.io", UPSTASH_REDIS_REST_TOKEN: secret });
+    expect(e.REDIS_DRIVER).toBe("upstash");
+    try {
+      parseEnv({ ...PROD_OK, REDIS_DRIVER: "upstash", UPSTASH_REDIS_REST_URL: "http://insecure", UPSTASH_REDIS_REST_TOKEN: secret });
+    } catch (err) {
+      expect((err as Error).message).not.toContain(secret);
+    }
   });
 
   it("WP7 snapshot retention: 24 hours by default, 1 hour to 1 year", () => {

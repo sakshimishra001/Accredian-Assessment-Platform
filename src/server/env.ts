@@ -77,7 +77,7 @@ const envSchema = z.object({
    * REST, which needs UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN (checked below).
    * See docs/implementation/redis/REDIS_FOUNDATION.md.
    */
-  REDIS_DRIVER: z.enum(["memory", "upstash"]).default("memory"),
+  REDIS_DRIVER: z.enum(["memory", "upstash"]).optional(),
   /** The database's REST URL from the Upstash console (https://…upstash.io). */
   UPSTASH_REDIS_REST_URL: z.string().optional(),
   /** The database's REST token from the Upstash console. A secret: never logged or echoed. */
@@ -308,7 +308,9 @@ export function decodeSecret(value: string): Buffer {
 
 type Raw = z.infer<typeof envSchema>;
 
-export type Env = Omit<Raw, "STORAGE_DRIVER" | "STORAGE_READ_DRIVERS" | "SUPABASE_STORAGE_BUCKET" | "EMAIL_PROVIDER" | "MALWARE_SCANNER" | "APP_URL" | "TRUST_PROXY" | "UPLOAD_MODE"> & {
+export type Env = Omit<Raw, "STORAGE_DRIVER" | "STORAGE_READ_DRIVERS" | "SUPABASE_STORAGE_BUCKET" | "EMAIL_PROVIDER" | "MALWARE_SCANNER" | "APP_URL" | "TRUST_PROXY" | "UPLOAD_MODE" | "REDIS_DRIVER"> & {
+  /** "memory" when not set (development, tests, or a deliberate single instance in production). */
+  REDIS_DRIVER: "memory" | "upstash";
   UPLOAD_MODE: "proxy" | "direct";
   STORAGE_DRIVER: StorageDriverName;
   /** Additional read-only drivers (never includes STORAGE_DRIVER itself). */
@@ -361,6 +363,9 @@ export function productionIssues(raw: Raw): string[] {
   else if (raw.EMAIL_PROVIDER === "smtp" && raw.SMTP_TLS === "none") issues.push('SMTP_TLS "none" sends email unencrypted and is for local mail catchers only; use "starttls" or "implicit" in production.');
   if (!raw.MALWARE_SCANNER) issues.push('MALWARE_SCANNER is required in production ("clamav"; "none" records uploads as not scanned).');
   else if (raw.MALWARE_SCANNER === "test") issues.push('MALWARE_SCANNER "test" is for tests only.');
+  // WP5: per-instance memory silently breaks sign-in throttling, live proctor updates and presence as
+  // soon as a second instance runs, so the choice must be explicit.
+  if (!raw.REDIS_DRIVER) issues.push('REDIS_DRIVER is required in production ("upstash" whenever more than one web instance can run; "memory" only for a single instance, e.g. Cloud Run max-instances=1).');
   if (!raw.TRUST_PROXY) issues.push('TRUST_PROXY is required in production ("true" only behind a proxy that sets X-Forwarded-For).');
   if (!raw.EXAM_OPTION_TOKEN_SECRET) issues.push("EXAM_OPTION_TOKEN_SECRET is required in production (at least 32 random bytes, hex or base64).");
   return issues;
@@ -445,6 +450,7 @@ export function parseEnv(source: Record<string, string | undefined>): Env {
     STORAGE_READ_DRIVERS: [...new Set(raw.STORAGE_READ_DRIVERS ?? [])].filter((d) => d !== (raw.STORAGE_DRIVER ?? "local")),
     SUPABASE_STORAGE_BUCKET: raw.SUPABASE_STORAGE_BUCKET ?? DEFAULT_SUPABASE_BUCKET,
     EMAIL_PROVIDER: raw.EMAIL_PROVIDER ?? "outbox",
+    REDIS_DRIVER: raw.REDIS_DRIVER ?? "memory",
     MALWARE_SCANNER: raw.MALWARE_SCANNER ?? "none",
     APP_URL: raw.APP_URL ?? "http://localhost:3000",
     TRUST_PROXY: raw.TRUST_PROXY === "true",

@@ -81,7 +81,7 @@ Give the `web` and `worker` containers the **same** environment. Both validate i
 | `GCS_BUCKET`, `GCS_EVIDENCE_BUCKET`, `GCS_PROJECT_ID`, `GCS_AUTH_MODE` | with `gcs` | Two different buckets. `GCS_AUTH_MODE=adc` on Cloud Run / GKE (the service's own identity). Never mount a key file: `GOOGLE_APPLICATION_CREDENTIALS` is refused in production. |
 | `UPLOAD_MODE`, `UPLOAD_TICKET_SECRET` | optional | `direct` uploads go straight to GCS via signed URLs and need the secret. The default is `proxy`. |
 | `STORAGE_LOCAL_DIR` | with `local` | `/app/storage`. Mount a persistent volume there, writable by uid 1000 (see [Persistent storage](#persistent-storage-and-gcs)). |
-| `REDIS_DRIVER` | multi-instance: **yes** | `upstash` (see [Redis](#redis)). `memory` only for a single web instance. |
+| `REDIS_DRIVER` | **yes** | `upstash` (see [Redis](#redis)). `memory` only for a single web instance (e.g. Cloud Run `--max-instances=1`). Production refuses to start without an explicit value. |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `REDIS_KEY_PREFIX` | with `upstash` | `REDIS_KEY_PREFIX` must differ between environments sharing one Redis. |
 | `EMAIL_PROVIDER` | **yes** | `smtp` (required for real learners): sent through the SMTP relay below. `outbox`: emails are **recorded, not sent**. |
 | `SMTP_HOST`, `SMTP_FROM` | with `smtp` | Relay host (`smtp-relay.gmail.com` for Google Workspace) and the From address (e.g. `noreply@your-domain`, allowed by the relay). |

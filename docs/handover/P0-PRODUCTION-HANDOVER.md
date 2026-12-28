@@ -20,10 +20,10 @@ Environment variables are listed by **name only**. Never commit values.
 | WP2 | Client IP from forged `X-Forwarded-For` | **Done locally** (A); staging check pending (B) | Set `TRUST_PROXY_HOPS`, confirm on Cloud Run |
 | WP3 | Email delivery | **Done locally** (A, fake relay); outbox DB tests **pending (DB)**; real relay pending (B) | Workspace relay, SPF/DKIM/DMARC, rebuild worker |
 | WP4 | Malware scanning | **Done locally** (A, fake clamd); real ClamAV pending (B) | ClamAV service on GCP |
-| WP5 | Shared state (Upstash) | _not started_ | Upstash databases, vendor approval |
+| WP5 | Shared state (Upstash) | **Done locally** (A, fake Upstash); real Upstash pending (B) | Upstash database (Mumbai), vendor approval, set `REDIS_DRIVER=upstash` |
 | WP6 | Capacity for 200 learners | **Code done**; burst tests **pending (DB)** | Cloud load test at 200, Cloud SQL sizing |
 | WP7 | Proctoring privacy | **Code done** (A); migration and DB tests **pending (DB)** | Apply migration, legal notice text, data-request owner, GCS lifecycle backstop |
-| WP8 | Operations | _not started_ | Backups/PITR, monitoring, alerts |
+| WP8 | Operations | **Code and runbooks done** (A); cloud setup pending (B) | Backups/PITR, restore drill, ops-check job, alert policies, on-call names |
 
 ---
 
@@ -337,7 +337,7 @@ Each start or submit holds one of the process's 5 pooled connections for about 0
 | `job-worker`, `security-phase2`, `batch-extension`, `attempt-ownership`, `camera`, `job-scheduler` unit files | Pass (137 tests across the 7 files) |
 | `npm run typecheck` / `npm run lint` | Pass, 0 errors. Source warnings unchanged (2); the generated `dist/` bundle has 2 more since WP3 added nodemailer (ignored files) |
 | `npm run build` / `npm run build:scripts` | Pass; `/privacy` built |
-| Full `npm run test:unit` | Not re-run for WP7 (this laptop times out under load; see WP3). Run on a normal machine |
+| Full `npm run test:unit` | First run (with WP5/WP8) found 3 `mysql-schema-parity` failures from this WP: column type and table collation. Fixed in a follow-up commit (`VARCHAR(191)`, `utf8mb4_0900_as_ci`, `userAgent` documented). Then **1,480/1,480 passed** |
 | Migration on MySQL 8.4; integration tests (5 proctored files use `TEST_CONSENT`) | **Pending (DB)** |
 
 ### Engineering actions
@@ -358,6 +358,85 @@ Each start or submit holds one of the process's 5 pooled connections for about 0
 
 ---
 
+## WP5: Shared state across instances (Upstash)
+
+**Status:** done locally (A), tested against a fake Upstash REST API with the real `@upstash/redis` SDK. Real Upstash on staging pending (B).
+
+### What already existed (Task 3.1c) and was re-checked
+With `REDIS_DRIVER=upstash`, these are shared by every instance through Upstash:
+- sign-in throttle (hashed keys, no emails or IPs);
+- learner presence;
+- live proctor updates (realtime fan-out);
+- exam content cache.
+
+If Upstash fails, each instance falls back to its own memory, with a 500 ms timeout and a 30 s circuit breaker. Covered by `redis-backed-stores` (61 tests), `redis-realtime` (cross-instance delivery) and `redis-foundation`. Audit de-duplication stays per instance, which is harmless: at most one duplicate "viewed" row per instance.
+
+### Implemented now
+- **Production fails closed without a choice:** `REDIS_DRIVER` is now **required in production**, with the same pattern as `EMAIL_PROVIDER` and `MALWARE_SCANNER`. Before, it silently defaulted to `memory`. With two Cloud Run instances that would have made the sign-in throttle per instance and live proctor updates and presence incomplete. `memory` stays allowed for a deliberate single instance. Development and tests still default to `memory`.
+- **New tests:**
+  - two instances (two separate Upstash clients and stores on one database) share one sign-in lock; a success on one clears it for the other;
+  - with memory stores the lock is **not** shared (why production must not run several instances on memory);
+  - production without `REDIS_DRIVER` is refused; upstash needs URL and token; the token is never echoed.
+
+### Files changed
+`src/server/env.ts`, `tests/unit/security-phase2.test.ts`, `tests/unit/redis-backed-stores.test.ts`, `tests/unit/storage-registry.test.ts` and `tests/unit/storage-supabase.test.ts` (production fixtures name `REDIS_DRIVER`), `.env.example`, `docs/deployment/DOCKER.md`, `docs/deployment/HANDOVER.md` (also corrected two stale rows that still said `EMAIL_PROVIDER=outbox` and `MALWARE_SCANNER=none` were the only production values).
+
+### Tests executed
+| Check | Result |
+|---|---|
+| `redis-backed-stores` (63), `redis-foundation`, `security-phase2` (20), `storage-registry`, `storage-supabase`, `db-config` | Pass (218 across the 6 files before the 2 new throttle tests; 63/63 after) |
+| typecheck, lint, build | Pass (source lint warnings: the 2 baseline ones) |
+
+### Engineering actions
+1. **Vendor approval** for Upstash (open decision). Create a database in the **Mumbai (ap-south-1)** region (data residency); TLS only.
+2. Put `UPSTASH_REDIS_REST_TOKEN` in Secret Manager; set `REDIS_DRIVER=upstash`, `UPSTASH_REDIS_REST_URL` and `REDIS_KEY_PREFIX=aap:prod` (`aap:staging` on staging) on **web**. The **worker and ops-check job** also need `REDIS_DRIVER` set (any value; `memory` is fine there).
+3. **Existing deployments must add `REDIS_DRIVER` before deploying this image**, or the container refuses to start with a clear message.
+4. **Validate on staging with 2+ instances:**
+   - 6 wrong passwords spread across instances lock the account;
+   - a proctor on instance A sees a learner on instance B go online and raise events live;
+   - block Upstash (wrong token): sign-in and exams keep working, and `redis.fallback` is logged;
+   - check command volume against the plan (`REDIS_STORES.md`, "Still to verify").
+
+---
+
+## WP8: Operations (backups, health checks, monitoring, exam-day runbook)
+
+**Status:** app-side signals and runbooks done (A). Everything on GCP (backups, PITR, drill, alert policies, scheduler) is engineering work (B). On-call names are needed (C).
+
+### Implemented
+- **Ops health check** for background work that has no HTTP endpoint:
+  - `src/server/ops/ops-check.ts` and `scripts/ops-check.ts`, built into the worker image as `dist/scripts/ops-check.mjs` (`npm run ops:check` / `ops:check:start`).
+  - Read-only, indexed queries, counts only. Prints one `{"evt":"ops.check","ok":…,"problems":[…],"metrics":{…}}` line.
+  - **Exit 1** on a critical problem: time sweep stale > 5 min (worker down); snapshot purge stale > 60 min; jobs stuck RUNNING with an expired lease; emails > 15 min overdue; snapshots past retention + 2 h.
+  - Warnings: jobs DEAD or emails FAILED in the last hour.
+  - **Exit 2** if the check itself can't run (database unreachable, configuration).
+- **Runbooks** in `docs/operations/`:
+  - `BACKUP-AND-RESTORE.md`: Cloud SQL daily backups + PITR, deletion protection, file bucket versioning/soft delete (none on the evidence bucket, on purpose), point-in-time clone, whole-instance and single-file restore, quarterly restore drill with pass criteria (RPO ≤ 5 min, RTO ≤ 1 h, proposed).
+  - `MONITORING-AND-ALERTS.md`: every signal the app emits, the ops-check job set-up, 12 alert policies with thresholds, exam-day dashboard.
+  - `EXAM-DAY-RUNBOOK.md`: roles, T-7d/T-1d/T-30m checklists, symptom → check → action table (busy, sign-in, scanner, Redis, worker, email, database down, mass mistake), after-exam checks.
+  - Plus `DATA-REQUESTS.md` (WP7).
+
+### Files changed
+**New:** `src/server/ops/ops-check.ts`, `scripts/ops-check.ts`, `tests/unit/ops-check.test.ts`, `docs/operations/BACKUP-AND-RESTORE.md`, `docs/operations/MONITORING-AND-ALERTS.md`, `docs/operations/EXAM-DAY-RUNBOOK.md`.
+**Changed:** `scripts/build-scripts.mjs` (entry point), `tests/unit/build-config.test.ts`, `package.json` (2 npm scripts; no dependency changes).
+
+### Tests executed
+| Check | Result |
+|---|---|
+| `tests/unit/ops-check.test.ts` (new) + `build-config` | Pass (29). Covered: healthy → ok; each threshold at and past its boundary; never-succeeded job; warnings don't fail; query filters, which are read-only (only `findFirst`/`count`); log line has counts and ages only |
+| `npm run build:scripts` | Pass; `ops-check.mjs` built |
+| typecheck, lint, build | Pass |
+| Full `npm run test:unit` (all WPs) | **1,480/1,480 passed**, 80 files, 15.5 s (exit 0) |
+| ops-check against MySQL | **Pending (DB)** |
+
+### Engineering actions
+1. Configure Cloud SQL backups, PITR and deletion protection, and bucket versioning (`BACKUP-AND-RESTORE.md` §1); run the **restore drill** before go-live and record the RTO achieved.
+2. Create the `ops-check` Cloud Run Job + Cloud Scheduler (every 5 min) and the alert policies in `MONITORING-AND-ALERTS.md`; build the dashboard.
+3. Name the on-call engineer, backup and coordinator in `EXAM-DAY-RUNBOOK.md`; agree the alert channel.
+4. Confirm the proposed RPO/RTO and thresholds after the staging load test.
+
+---
+
 ## Deferred validation
 
 Run these when a MySQL 8.4 server is available: Docker on a machine with ≥ 8 GB of free RAM, a native MySQL 8.4 install, or CI.
@@ -365,11 +444,14 @@ Run these when a MySQL 8.4 server is available: Docker on a machine with ≥ 8 G
 | Item | Command / procedure | Owner |
 |---|---|---|
 | WP1 driver upgrade | `npm run test:integration` against a disposable MySQL 8.4 database (`MYSQL_TEST_DATABASE_URL`) | Dev |
-| Full unit suite on a normal machine | `npm run test:unit` (expect all to pass; 1,392 after WP2) | Dev / CI |
+| Full unit suite in CI | `npm run test:unit`: 1,480/1,480 passed locally on 28 Dec 2026 after WP8; repeat in CI | Dev / CI |
 | WP6 burst tests (50/80/100/200) | `npx vitest run --project integration tests/integration/exam-start-concurrency.test.ts tests/integration/submission-reliability.test.ts` | Dev |
 | WP4 real ClamAV | EICAR, clean 50 MB, clamd stopped (see WP4 engineering step 4) | Dev / DevOps |
 | WP3 outbox on MySQL | `tests/integration-mysql-outbox` against `127.0.0.1:3309/outbox_it` (see `docs/deployment/HANDOVER.md`) | Dev |
 | WP3 real relay | Step 5 of WP3 engineering actions | DevOps |
 | WP7 migration + consent | Apply `20261228120000_proctoring_consents` to the test database; run the 5 proctored integration files and `attempt-actions` | Dev |
 | WP7 purge on real storage | WP7 engineering step 6 | Dev / DevOps |
+| WP5 real Upstash, 2+ instances | WP5 engineering step 4 | Dev / DevOps |
+| WP8 ops-check on MySQL | `npm run ops:check` against a test database with a running and a stopped worker | Dev |
+| WP8 restore drill | `docs/operations/BACKUP-AND-RESTORE.md` §5 | DevOps |
 | WP2 throttle tests | `security-hardening`, `auth-actions`, `security-phase2` integration files | Dev |
