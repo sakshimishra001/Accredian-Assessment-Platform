@@ -15,7 +15,7 @@ value), unless all of these are set explicitly:
 | `STORAGE_DRIVER` | Required; `local` (the in-memory driver is for tests only). |
 | `STORAGE_LOCAL_DIR` | Required with `local`; an absolute path, outside synced folders. |
 | `EMAIL_PROVIDER` | Required; `outbox` (records emails, sends nothing — no email service is connected yet). `test` is refused. |
-| `MALWARE_SCANNER` | Required; `none` until a scanning engine is connected (see below). `test` is refused. |
+| `MALWARE_SCANNER` | Required; `clamav` for production (see below). `none` stores uploads unscanned; `test` is refused. |
 | `TRUST_PROXY` | Required; `true` only behind a reverse proxy that sets `X-Forwarded-For` itself. |
 | `TRUST_PROXY_HOPS` | Default 1. The client IP is the `X-Forwarded-For` entry this many positions from the right; client-supplied entries to its left are ignored (forged headers can't bypass per-IP sign-in throttling or falsify audit IPs). |
 
@@ -83,10 +83,17 @@ it at once.
 
 ### Malware scanning — required before production use
 
-No scanning engine is connected. With `MALWARE_SCANNER=none` every stored file is recorded as
-`NOT_SCANNED` (never as clean). Production needs a real engine (e.g. ClamAV via `clamd`, or a cloud
-scanning API) implemented as a `MalwareScanner` in `src/server/files/scan.ts` and selected with
-`MALWARE_SCANNER`. Infected uploads are then refused before anything is stored, and audited.
+`MALWARE_SCANNER=clamav` scans every upload (proxied and direct) with ClamAV through `clamd`'s
+INSTREAM command over TCP (`src/server/files/clamav.ts`, settings `CLAMD_HOST`, `CLAMD_PORT`,
+`CLAMD_CONNECT_TIMEOUT_MS`, `CLAMD_SCAN_TIMEOUT_MS`).
+- Infected: refused before anything is stored, and audited (`FILE_REJECTED` with the signature).
+- Clean: stored and recorded as `CLEAN` with `scannedBy = "clamav"`.
+- Scanner unavailable (down, timeout, size limit, error reply): **the upload is refused** with "try
+  again in a few minutes" (HTTP 503), logged as `malware_scan.unavailable`. Nothing unscanned is
+  stored while scanning is on. This is the agreed outage rule.
+
+With `MALWARE_SCANNER=none` every stored file is recorded as `NOT_SCANNED` (never as clean).
+Production must use `clamav`.
 
 ## Email
 

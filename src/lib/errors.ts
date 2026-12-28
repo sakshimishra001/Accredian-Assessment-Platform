@@ -6,7 +6,7 @@ export type FieldErrors = Record<string, string[] | undefined>;
 export class DomainError extends Error {
   constructor(
     message: string,
-    readonly code: "VALIDATION" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT",
+    readonly code: "VALIDATION" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "UNAVAILABLE",
     readonly fieldErrors?: FieldErrors,
   ) {
     super(message);
@@ -50,5 +50,12 @@ export class NotFoundError extends DomainError {
 export class ConflictError extends DomainError {
   constructor(message: string) {
     super(message, "CONFLICT");
+  }
+}
+
+/** A service the request depends on is temporarily unavailable; nothing was changed, try again shortly. */
+export class ServiceUnavailableError extends DomainError {
+  constructor(message: string) {
+    super(message, "UNAVAILABLE");
   }
 }

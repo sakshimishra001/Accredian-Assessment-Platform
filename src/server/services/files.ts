@@ -1,7 +1,7 @@
 import "server-only";
 import { ownAttemptWhere } from "@/lib/learner/ownership";
 import { AttemptStatus, FileScanStatus, ResponseType, Role, StoredFilePurpose } from "@/generated/prisma/enums";
-import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
+import { ConflictError, ForbiddenError, NotFoundError, ServiceUnavailableError, ValidationError } from "@/lib/errors";
 import { MATERIAL_EXTENSIONS, MAX_MATERIAL_MB } from "@/lib/files/types";
 import { canEditPaper, PAPER_IN_USE_MESSAGE } from "@/lib/papers/rules";
 import { hasOptions } from "@/lib/questions/types";
@@ -12,7 +12,8 @@ import { toStringArray } from "@/lib/json-arrays";
 import type { SessionUser } from "../auth/session";
 import { assertAdmin } from "../authz";
 import { db, type DbTx } from "../db";
-import { malwareScanner } from "../files/scan";
+import { ScannerUnavailable } from "../files/clamav";
+import { malwareScanner, type ScanResult } from "../files/scan";
 import { validateUpload, type ValidatedFile } from "../files/validate";
 import { recentlyRecorded } from "../security/recent";
 import { newStorageKey, storage, storageFor, StorageUnavailableError } from "../storage";
@@ -50,12 +51,23 @@ async function withStoredObject<T>(actor: SessionUser, purpose: "material" | "an
   }
 }
 
+/** Shown when the malware scanner can't be reached: the upload is refused and can simply be repeated. */
+export const SCANNER_UNAVAILABLE = "The virus scanner is temporarily unavailable, so the file wasn’t uploaded. Please try again in a few minutes.";
+
 /**
  * Malware-scan validated bytes: an infected file is audited and refused (ValidationError); otherwise
  * the scan result to record. Shared by proxied and direct uploads (services/direct-uploads.ts).
  */
 export async function scanFile(actor: SessionUser, purpose: "material" | "answer", v: ValidatedFile): Promise<Pick<StoredMeta, "scanStatus" | "scannedBy">> {
-  const result = await malwareScanner().scan(v.data);
+  let result: ScanResult;
+  try {
+    result = await malwareScanner().scan(v.data);
+  } catch (err) {
+    // Agreed outage rule: with scanning switched on, a file that couldn't be scanned is refused, never stored.
+    const reason = err instanceof ScannerUnavailable ? err.reason : "error";
+    console.warn(JSON.stringify({ evt: "malware_scan.unavailable", purpose, reason, sizeBytes: v.sizeBytes }));
+    throw new ServiceUnavailableError(SCANNER_UNAVAILABLE);
+  }
   if (result.status === "INFECTED") {
     await recordAudit({
       actorId: actor.id,

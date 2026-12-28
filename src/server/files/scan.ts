@@ -1,15 +1,16 @@
 import "server-only";
 import { env } from "../env";
+import { ClamdScanner } from "./clamav";
 
 /*
- * Malware scanning of uploads, behind one interface. No scanning engine is connected yet, so the
- * default ("none") scans nothing and every stored file is recorded as NOT_SCANNED — never as clean.
- * Production needs a real engine (e.g. ClamAV via clamd, or a cloud scanning API) implemented as
- * another MalwareScanner and selected with MALWARE_SCANNER; until then uploads are only checked
- * for type, size, content signature and (Office) macros.
+ * Malware scanning of uploads, behind one interface, selected with MALWARE_SCANNER:
  *
- *   none — no scan; files are stored as NOT_SCANNED.
- *   test — deterministic, for tests: the EICAR test string is "infected", anything else is clean.
+ *   clamav — ClamAV through clamd (CLAMD_HOST / CLAMD_PORT; clamav.ts). Infected files are refused
+ *            and audited. If clamd can't give a definite answer (down, timeout, error) the upload is
+ *            refused with "try again shortly": with scanning on, nothing unscanned is stored.
+ *   none   — no scan; files are stored as NOT_SCANNED (never as clean). Uploads are then only
+ *            checked for type, size, content signature and (Office) macros.
+ *   test   — deterministic, for tests: the EICAR test string is "infected", anything else is clean.
  */
 
 export type ScanResult = { status: "CLEAN"; scanner: string } | { status: "INFECTED"; scanner: string; signature: string } | { status: "NOT_SCANNED" };
@@ -38,8 +39,18 @@ export class TestMalwareScanner implements MalwareScanner {
 
 let scanner: MalwareScanner | undefined;
 
+function createScanner(): MalwareScanner {
+  const e = env();
+  if (e.MALWARE_SCANNER === "test") return new TestMalwareScanner();
+  if (e.MALWARE_SCANNER === "clamav") {
+    // env.ts guarantees CLAMD_HOST is set when MALWARE_SCANNER is "clamav".
+    return new ClamdScanner({ host: e.CLAMD_HOST!, port: e.CLAMD_PORT, connectTimeoutMs: e.CLAMD_CONNECT_TIMEOUT_MS, scanTimeoutMs: e.CLAMD_SCAN_TIMEOUT_MS });
+  }
+  return new NoMalwareScanner();
+}
+
 /** The configured scanner (MALWARE_SCANNER), created once per process. */
 export function malwareScanner(): MalwareScanner {
-  scanner ??= env().MALWARE_SCANNER === "test" ? new TestMalwareScanner() : new NoMalwareScanner();
+  scanner ??= createScanner();
   return scanner;
 }

@@ -83,7 +83,9 @@ Give the `web` and `worker` containers the **same** environment. Both validate i
 | `REDIS_DRIVER` | multi-instance: **yes** | `upstash` (see [Redis](#redis)). `memory` only for a single web instance. |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `REDIS_KEY_PREFIX` | with `upstash` | `REDIS_KEY_PREFIX` must differ between environments sharing one Redis. |
 | `EMAIL_PROVIDER` | **yes** | `outbox`: emails are **recorded, not sent**. No email provider is integrated yet. |
-| `MALWARE_SCANNER` | **yes** | `none`: uploads are recorded as not scanned. No scanner is integrated yet. |
+| `MALWARE_SCANNER` | **yes** | `clamav` (required for real learners): every upload is scanned by clamd; infected files are refused and audited; if clamd can't answer, the upload is refused (503, "try again"). `none`: uploads are recorded as not scanned. |
+| `CLAMD_HOST`, `CLAMD_PORT` | with `clamav` | clamd's TCP address (port default 3310). Must be reachable from the web service (uploads are scanned there; the worker never scans). |
+| `CLAMD_CONNECT_TIMEOUT_MS`, `CLAMD_SCAN_TIMEOUT_MS` | no (3000, 60000) | Connection and whole-scan time limits. |
 | `PORT`, `HOSTNAME` | web, preset | `3000`, `0.0.0.0`. Override `PORT` if your platform requires it. |
 | `OUTBOX_POLL_SECONDS` | no (30) | Outbox worker only: seconds between passes, a plain number from 5 to 86400 (decimals allowed). Unset means 30. Any other value, including an empty string, `1e3` or `Infinity`, stops the outbox worker with exit 1 before it loads the database client, in both `--once` and continuous mode. It's never replaced by the default. |
 | `STAFF_SESSION_IDLE_MINUTES`, `STAFF_SESSION_MAX_HOURS`, `LEARNER_SESSION_IDLE_MINUTES`, `LEARNER_SESSION_MAX_HOURS`, `RESULTS_ACCESS_DAYS` | no | Session and result-access tunables (defaults 30 min, 12 h, 120 min, 12 h, 30 days). |

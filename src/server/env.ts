@@ -182,7 +182,18 @@ const envSchema = z.object({
    */
   EMAIL_PROVIDER: z.enum(["outbox", "test"]).optional(),
   /** Malware scanning of uploads: "none" (files are recorded as not scanned) or "test" (tests only). */
-  MALWARE_SCANNER: z.enum(["none", "test"]).optional(),
+  MALWARE_SCANNER: z.enum(["none", "clamav", "test"]).optional(),
+  /** clamd's address (MALWARE_SCANNER "clamav"): a host name or IP reachable from the app over TCP. */
+  CLAMD_HOST: z.string().trim().min(1).optional(),
+  /** clamd's TCP port (its TCPSocket setting; ClamAV's default is 3310). */
+  CLAMD_PORT: z.coerce.number().int().min(1).max(65_535).default(3310),
+  /** Time to open the connection to clamd before the upload is refused as "scanner unavailable". */
+  CLAMD_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(3000),
+  /**
+   * Time for one whole scan (send + verdict). A 50 MB file takes a few seconds on a warm clamd; keep
+   * this below the upload route's own time limit. Default 60000 ms.
+   */
+  CLAMD_SCAN_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300_000).default(60_000),
   /** Public address of the app, used for links in emails and the same-origin check. */
   APP_URL: z.url().optional(),
   /**
@@ -232,6 +243,10 @@ const envSchema = z.object({
       }
     }
   }
+  // ClamAV needs clamd's address.
+  if (v.MALWARE_SCANNER === "clamav" && !v.CLAMD_HOST) {
+    ctx.addIssue({ code: "custom", path: ["CLAMD_HOST"], message: 'required when MALWARE_SCANNER is "clamav": the host name or IP of the clamd service' });
+  }
   // Upstash needs both settings; neither value is ever echoed (the token is a secret).
   if (v.REDIS_DRIVER === "upstash") {
     if (!v.UPSTASH_REDIS_REST_URL?.trim()) {
@@ -272,7 +287,7 @@ export type Env = Omit<Raw, "STORAGE_DRIVER" | "STORAGE_READ_DRIVERS" | "SUPABAS
   STORAGE_READ_DRIVERS: Exclude<StorageDriverName, "memory">[];
   SUPABASE_STORAGE_BUCKET: string;
   EMAIL_PROVIDER: "outbox" | "test";
-  MALWARE_SCANNER: "none" | "test";
+  MALWARE_SCANNER: "none" | "clamav" | "test";
   APP_URL: string;
   TRUST_PROXY: boolean;
 };
@@ -315,7 +330,7 @@ export function productionIssues(raw: Raw): string[] {
   if (raw.STORAGE_EMULATOR_HOST) issues.push("STORAGE_EMULATOR_HOST redirects Google Cloud Storage to an emulator and is not allowed in production.");
   if (!raw.EMAIL_PROVIDER) issues.push('EMAIL_PROVIDER is required in production ("outbox" records emails without sending them).');
   else if (raw.EMAIL_PROVIDER === "test") issues.push('EMAIL_PROVIDER "test" is for tests only.');
-  if (!raw.MALWARE_SCANNER) issues.push('MALWARE_SCANNER is required in production ("none" records uploads as not scanned).');
+  if (!raw.MALWARE_SCANNER) issues.push('MALWARE_SCANNER is required in production ("clamav"; "none" records uploads as not scanned).');
   else if (raw.MALWARE_SCANNER === "test") issues.push('MALWARE_SCANNER "test" is for tests only.');
   if (!raw.TRUST_PROXY) issues.push('TRUST_PROXY is required in production ("true" only behind a proxy that sets X-Forwarded-For).');
   if (!raw.EXAM_OPTION_TOKEN_SECRET) issues.push("EXAM_OPTION_TOKEN_SECRET is required in production (at least 32 random bytes, hex or base64).");

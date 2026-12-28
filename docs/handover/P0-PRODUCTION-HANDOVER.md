@@ -19,7 +19,7 @@ Environment variables are listed by **name only**. Never commit values.
 | WP1 | Vulnerable dependencies | Code done; quick checks pass; **DB tests pending** | Rebuild images |
 | WP2 | Client IP from forged `X-Forwarded-For` | **Done locally** (A); staging check pending (B) | Set `TRUST_PROXY_HOPS`, confirm on Cloud Run |
 | WP3 | Email delivery | _not started_ | Workspace relay, SPF/DKIM/DMARC |
-| WP4 | Malware scanning | _not started_ | ClamAV service on GCP |
+| WP4 | Malware scanning | **Done locally** (A, fake clamd); real ClamAV pending (B) | ClamAV service on GCP |
 | WP5 | Shared state (Upstash) | _not started_ | Upstash databases, vendor approval |
 | WP6 | Capacity for 200 learners | **Code done**; burst tests **pending (DB)** | Cloud load test at 200, Cloud SQL sizing |
 | WP7 | Proctoring privacy | _not started_ | GCS lifecycle rule, legal text |
@@ -170,6 +170,63 @@ Each start or submit holds one of the process's 5 pooled connections for about 0
 
 ---
 
+## WP4: Scan uploads with self-hosted ClamAV
+
+**Status:** done locally (A), tested against a fake `clamd` over real TCP. Validation against a real ClamAV container and the cloud service is pending (B/C). A real ClamAV needs about 1.5–2 GB of RAM, too much for the development laptop.
+
+**Decision applied:** scanner outage → **refuse the upload** with "try again in a few minutes" (project owner, 28 Dec 2026).
+
+### Implemented
+- `src/server/files/clamav.ts` (new): `ClamdScanner`. It streams the file to clamd with `zINSTREAM` in 64 KiB length-prefixed chunks over Node's built-in `net` (**no new dependency**), with a connect timeout and a whole-scan timeout.
+  - `stream: OK` → `CLEAN`.
+  - `stream: <sig> FOUND` → `INFECTED`; the signature is capped at 200 characters.
+  - Anything else (connection refused, timeout, size limit, error or unexpected reply, early close) → `ScannerUnavailable`.
+- `src/server/files/scan.ts`: `MALWARE_SCANNER=clamav` selects it.
+- `src/server/services/files.ts` (`scanFile`, shared by proxied and direct uploads):
+  - Infected → refused and audited (`FILE_REJECTED`), unchanged.
+  - Scanner unavailable → `ServiceUnavailableError` (HTTP **503**), logged as `{"evt":"malware_scan.unavailable","reason":…}` with no file name or content. **Nothing is stored.**
+  - Direct uploads keep the pending object on an outage, so completing the upload can simply be retried.
+- `src/lib/errors.ts`: new `ServiceUnavailableError` (code `UNAVAILABLE` → 503 in `src/server/files/http.ts`).
+- `src/server/env.ts`: `MALWARE_SCANNER` accepts `clamav`; new `CLAMD_HOST` (required with clamav), `CLAMD_PORT` (3310), `CLAMD_CONNECT_TIMEOUT_MS` (3000), `CLAMD_SCAN_TIMEOUT_MS` (60000), all validated.
+
+### Files changed
+`src/server/files/clamav.ts` (new), `src/server/files/scan.ts`, `src/server/services/files.ts`, `src/server/files/http.ts`, `src/lib/errors.ts`, `src/server/env.ts`, `tests/unit/clamav-scanner.test.ts` (new), `tests/unit/security-phase2.test.ts`, `.env.example`, `docs/security.md`, `docs/deployment/DOCKER.md`. No schema or migration changes (`CLEAN`, `INFECTED` and `NOT_SCANNED` already exist).
+
+### Environment variables
+| Name | Required | Notes |
+|---|---|---|
+| `MALWARE_SCANNER` | yes (production) | Set to `clamav` for real learners |
+| `CLAMD_HOST` | with `clamav` | clamd host name or IP, reachable from the **web** service (the worker never scans) |
+| `CLAMD_PORT` | no (3310) | |
+| `CLAMD_CONNECT_TIMEOUT_MS` | no (3000) | 100–30000 |
+| `CLAMD_SCAN_TIMEOUT_MS` | no (60000) | 1000–300000; keep below the upload request's own limit |
+
+### Tests executed
+| Check | Result |
+|---|---|
+| `tests/unit/clamav-scanner.test.ts` (fake clamd on 127.0.0.1) | Pass. Covered: clean file delivered byte-exact; EICAR → INFECTED with signature; 3 MB multi-chunk framing; empty file; size-limit, error and unexpected replies; clamd closing without an answer; clamd never answering (timeout); clamd down (connect); reply parsing; signature cap; `scanFile` outage → 503-type refusal with no audit entry and no file name in logs |
+| Env validation (`security-phase2.test.ts`) | Pass |
+| `npm run typecheck` / `npm run lint` | Pass, 0 errors (127 baseline warnings) |
+| `npm run test:unit` | **1,426 / 1,426 pass** (77 files) |
+| `npm run build` | Pass |
+| Real ClamAV: EICAR refused, clean 50 MB file within the upload limit | **Pending (B).** Needs a machine with about 2 GB free, or the cloud service |
+
+### Engineering actions
+1. **Run clamd** (official `clamav/clamav` image). On Cloud Run, clamd's raw TCP port can't be a normal public service:
+   - **Recommended:** a separate internal service reachable only from the web service's VPC (e.g. Cloud Run with Direct VPC egress and an internal TCP endpoint, or a small GCE/GKE instance), minimum 1 instance so signatures stay loaded.
+   - **Alternative:** clamd as a sidecar container in the web service (`CLAMD_HOST=127.0.0.1`), which adds about 1.5–2 GB of memory per web instance.
+2. **clamd configuration:** `StreamMaxLength` ≥ **60M** (answer files can be 50 MB; check the image's default), `MaxFileSize`/`MaxScanSize` likewise, `TCPSocket 3310`, and no public exposure.
+3. **Signatures:** freshclam updates at least daily (the official image runs freshclam). Alert if signatures are older than 2 days.
+4. **Validate on staging:** upload the EICAR test file (refused, `FILE_REJECTED` audit entry with the signature); upload a clean 50 MB file (stored, `CLEAN`); stop clamd and upload (refused with the "try again" message; `malware_scan.unavailable` in logs).
+5. Set `MALWARE_SCANNER=clamav` in production. The app still accepts `none` so staging can run without a scanner; **do not launch with `none`.**
+
+### Known risks
+- While clamd is down, all uploads are refused (by design). Alert on `malware_scan.unavailable` (WP8).
+- ClamAV detection is signature-based; it lowers but doesn't eliminate the risk of malicious documents. Downloads keep their existing safe headers.
+- Existing files uploaded before scanning was enabled stay `NOT_SCANNED`; rescanning them is not implemented.
+
+---
+
 ## Deferred validation
 
 Run these when a MySQL 8.4 server is available: Docker on a machine with ≥ 8 GB of free RAM, a native MySQL 8.4 install, or CI.
@@ -179,4 +236,5 @@ Run these when a MySQL 8.4 server is available: Docker on a machine with ≥ 8 G
 | WP1 driver upgrade | `npm run test:integration` against a disposable MySQL 8.4 database (`MYSQL_TEST_DATABASE_URL`) | Dev |
 | Full unit suite on a normal machine | `npm run test:unit` (expect all to pass; 1,392 after WP2) | Dev / CI |
 | WP6 burst tests (50/80/100/200) | `npx vitest run --project integration tests/integration/exam-start-concurrency.test.ts tests/integration/submission-reliability.test.ts` | Dev |
+| WP4 real ClamAV | EICAR, clean 50 MB, clamd stopped (see WP4 engineering step 4) | Dev / DevOps |
 | WP2 throttle tests | `security-hardening`, `auth-actions`, `security-phase2` integration files | Dev |

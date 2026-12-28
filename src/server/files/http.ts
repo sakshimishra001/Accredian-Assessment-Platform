@@ -11,7 +11,7 @@ import { env } from "../env";
  * mapping and safe download headers. Authorisation itself lives in the file service.
  */
 
-const STATUS: Record<DomainError["code"], number> = { VALIDATION: 400, FORBIDDEN: 403, NOT_FOUND: 404, CONFLICT: 409 };
+const STATUS: Record<DomainError["code"], number> = { VALIDATION: 400, FORBIDDEN: 403, NOT_FOUND: 404, CONFLICT: 409, UNAVAILABLE: 503 };
 
 /** A refusal with a specific HTTP status (413 too large, 403 cross-site, 415 wrong content type). */
 export class HttpError extends Error {

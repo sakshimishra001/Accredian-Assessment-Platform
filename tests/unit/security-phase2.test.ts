@@ -63,6 +63,19 @@ describe("environment validation", () => {
     for (const bad of ["999", "120001"]) expect(() => parseEnv({ ...PROD_OK, DB_TX_TIMEOUT_MS: bad })).toThrow(/DB_TX_TIMEOUT_MS/);
   });
 
+  it("WP4 ClamAV: accepted in production; needs CLAMD_HOST; port and timeouts default and are bounded", () => {
+    expect(parseEnv({ ...PROD_OK, MALWARE_SCANNER: "clamav", CLAMD_HOST: "clamd.internal" })).toMatchObject({
+      MALWARE_SCANNER: "clamav",
+      CLAMD_HOST: "clamd.internal",
+      CLAMD_PORT: 3310,
+      CLAMD_CONNECT_TIMEOUT_MS: 3000,
+      CLAMD_SCAN_TIMEOUT_MS: 60_000,
+    });
+    expect(() => parseEnv({ ...PROD_OK, MALWARE_SCANNER: "clamav" })).toThrow(/CLAMD_HOST/);
+    expect(() => parseEnv({ ...PROD_OK, MALWARE_SCANNER: "clamav", CLAMD_HOST: "clamd", CLAMD_PORT: "70000" })).toThrow(/CLAMD_PORT/);
+    expect(() => parseEnv({ ...PROD_OK, MALWARE_SCANNER: "clamav", CLAMD_HOST: "clamd", CLAMD_SCAN_TIMEOUT_MS: "10" })).toThrow(/CLAMD_SCAN_TIMEOUT_MS/);
+  });
+
   it("the option-token key: required in production, at least 32 bytes (hex or base64) wherever it is set, never echoed", () => {
     const weak = "short-but-not-32-bytes";
     let message = "";
