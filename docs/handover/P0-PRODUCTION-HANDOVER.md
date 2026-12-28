@@ -8,7 +8,7 @@ Source documents: *Production Readiness Review* and *P0 Blocker Remediation Plan
 - **A**: implemented and validated locally, with no engineering dependency.
 - **B**: implemented; validation needs cloud access (engineering).
 - **C**: engineering-owned (infrastructure, permissions, approvals or operations).
-- **Pending (DB)**: the code is done, but the MySQL 8.4 integration tests have not been run yet. No Docker or MySQL server was available on the development laptop; see [Deferred validation](#deferred-validation).
+- **CI (DB)**: the MySQL 8.4 suites now run in GitHub Actions (`.github/workflows/ci.yml`). **Run 52291071093 on `c0fdadc` (28 Dec 2026): all green.** Integration 720/720 + worker 7/7, outbox lease suite, quality job (typecheck, lint, unit, build, audit). Burst tests: 200 learners started with 0 failures (slowest 1.1 s), and 200 started, autosaved 5 times and submitted with every answer kept. Older "Pending (DB)" markers below are superseded by this run; see [CI fixes](#ci-fixes-28-dec-2026).
 
 Environment variables are listed by **name only**. Never commit values.
 
@@ -16,13 +16,13 @@ Environment variables are listed by **name only**. Never commit values.
 
 | WP | Blocker | Status on our side | Engineering still needed |
 |---|---|---|---|
-| WP1 | Vulnerable dependencies | Code done; quick checks pass; **DB tests pending** | Rebuild images |
+| WP1 | Vulnerable dependencies | Code done; **CI green on MySQL** | Rebuild images |
 | WP2 | Client IP from forged `X-Forwarded-For` | **Done locally** (A); staging check pending (B) | Set `TRUST_PROXY_HOPS`, confirm on Cloud Run |
-| WP3 | Email delivery | **Done locally** (A, fake relay); outbox DB tests **pending (DB)**; real relay pending (B) | Workspace relay, SPF/DKIM/DMARC, rebuild worker |
+| WP3 | Email delivery | **Done** (A, fake relay); outbox MySQL tests **pass in CI**; real relay pending (B) | Workspace relay, SPF/DKIM/DMARC, rebuild worker |
 | WP4 | Malware scanning | **Done locally** (A, fake clamd); real ClamAV pending (B) | ClamAV service on GCP |
 | WP5 | Shared state (Upstash) | **Done locally** (A, fake Upstash); real Upstash pending (B) | Upstash database (Mumbai), vendor approval, set `REDIS_DRIVER=upstash` |
-| WP6 | Capacity for 200 learners | **Code done**; burst tests **pending (DB)** | Cloud load test at 200, Cloud SQL sizing |
-| WP7 | Proctoring privacy | **Code done** (A); migration and DB tests **pending (DB)** | Apply migration, legal notice text, data-request owner, GCS lifecycle backstop |
+| WP6 | Capacity for 200 learners | **Code done**; 50/80/100/200 burst tests **pass in CI** | Cloud load test at 200, Cloud SQL sizing |
+| WP7 | Proctoring privacy | **Code done** (A); migration applied and DB tests **pass in CI** | Apply migration, legal notice text, data-request owner, GCS lifecycle backstop |
 | WP8 | Operations | **Code and runbooks done** (A); cloud setup pending (B) | Backups/PITR, restore drill, ops-check job, alert policies, on-call names |
 
 ---
@@ -463,7 +463,7 @@ If Upstash fails, each instance falls back to its own memory, with a 500 ms time
 | `tests/unit/error-report.test.ts` (9), `tests/unit/request-limits.test.ts` (6), `answer-sync` (exam client retries 429) | Pass |
 | Full unit suite | **1,495/1,495 passed** (82 files) |
 | typecheck, lint, build | Pass (2 baseline lint warnings; only the known Edge `process.exit` build warning) |
-| CI on GitHub | Pushed. Quality job and outbox MySQL suite **pass**; integration suite blocked at login (see below), fixed in CI |
+| CI on GitHub | **All green** (run 52291071093, `c0fdadc`): quality, integration 720/720 + worker 7/7, outbox lease suite |
 
 ### Found by CI: MySQL 8.4 login without TLS (check on staging)
 MySQL 8.4 accounts use `caching_sha2_password`. Over an **unencrypted** connection the server accepts a user's password only after that user has logged in once over TLS since the server started; otherwise the driver fails with `ER_CANNOT_RETRIEVE_RSA_KEY`. The app connects with `MYSQL_TLS=off` (the default), so on a freshly started server its first login can fail. CI now logs in once over TLS before the integration suite.
@@ -472,6 +472,25 @@ On staging, **restart Cloud SQL and check that web and worker reconnect without 
 
 ### Not changed (decision for the owner)
 Production still **accepts** `EMAIL_PROVIDER=outbox` (no email sent) and `MALWARE_SCANNER=none` (no scanning), so staging can start before the relay and clamd exist. Before real learners, set `smtp` and `clamav`. If you want, production can be made to refuse the unsafe values.
+
+---
+
+## CI fixes (28 Dec 2026)
+The first CI runs found these. None was a defect in application code.
+
+| Found | Fix |
+|---|---|
+| `npm ci` refused the lockfile on Linux (`@emnapi/core`, `@emnapi/runtime` missing; already wrong on `main`) | Entries added from the npm registry (`d996a4c`) |
+| MySQL 8.4 refuses a user's first unencrypted login after server start | CI logs in once over TLS first. **Staging must test a Cloud SQL restart** (see Gate A) |
+| Vitest 5 crashes while formatting any error in integration global setup, hiding it | `tests/integration/global-setup.ts` prints the error and uses Node's stack formatting during setup |
+| CI set `DATABASE_URL` to the test database; the guard correctly refused | `DATABASE_URL` not set in the integration job |
+| Worker test expected 1 recurring job; since WP7 there are 2 (time sweep, snapshot purge) | Test expects both and checks both succeed |
+| `focus-monitoring` started proctored attempts without consent (missed in WP7) | Uses `TEST_CONSENT` |
+| Outbox concurrency: one email can be skipped by every worker in a round (SKIP LOCKED) and goes out next pass | Test drains once more, then asserts each email sent exactly once |
+| Pool test asserted an old mariadb bug (minimumIdle 0) that the WP1 upgrade fixed | Regression half removed; minimumIdle 1 still asserted |
+| Locking test needs `performance_schema.data_locks` | CI grants SELECT on it to the test user |
+
+Still not covered by CI: ops-check against MySQL, real Upstash, real relay, real ClamAV, Cloud Run behaviour (stage B).
 
 ---
 
