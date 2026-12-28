@@ -179,7 +179,7 @@ docker run -d --name assessment-worker --env-file /secure/path/app.env \
 
 Details: `docs/implementation/jobs/JOB_WORKER.md`.
 
-### Email outbox worker (optional, not required)
+### Email outbox worker (required with EMAIL_PROVIDER=smtp)
 
 `dist/scripts/outbox-worker.mjs` (in the worker image) processes queued emails. With `EMAIL_PROVIDER=smtp` it delivers queued emails and retries failures (web requests also start delivery right after responding), so it is a **required service** for real learners. With `EMAIL_PROVIDER=outbox`, **no email is sent**: messages are only recorded. **Rebuild the worker image**: images built before this change lack the SMTP provider and the outbox graceful shutdown.
 

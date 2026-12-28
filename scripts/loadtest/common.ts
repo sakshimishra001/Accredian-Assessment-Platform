@@ -27,7 +27,7 @@ export const LT_QUESTION_PREFIX = "[LOADTEST] ";
 export const LT_ASSESSMENT_PREFIX = "LOADTEST Assessment ";
 export const LT_PROBE_ASSESSMENT_NAME = "LOADTEST Probe Assessment";
 
-export const LEARNER_COUNT = 100;
+export const LEARNER_COUNT = 200;
 export const PROCTOR_COUNT = 5;
 
 const pad = (n: number, w = 3) => String(n).padStart(w, "0");

@@ -15,7 +15,7 @@ Nothing here changes the application; nothing here is deployed.
 
 ## The LOADTEST marker
 
-- users: email `…@loadtest.invalid` **and** name starting `LOADTEST ` (100 learners `lt-learner-001…100`, 5 proctors `lt-proctor-1…5`, `lt-proctor-unassigned`, `lt-admin`, `lt-probe-learner`)
+- users: email `…@loadtest.invalid` **and** name starting `LOADTEST ` (200 learners `lt-learner-001…200`, 5 proctors `lt-proctor-1…5`, `lt-proctor-unassigned`, `lt-admin`, `lt-probe-learner`)
 - course code `LOADTEST`; batches `LOADTEST Batch` / `LOADTEST Probe Batch`; paper `LOADTEST Paper`
 - questions starting `[LOADTEST] ` created by the LOADTEST admin
 - assessments `LOADTEST Assessment <run>` and `LOADTEST Probe Assessment`, in the LOADTEST course, created by the LOADTEST admin

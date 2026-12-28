@@ -3,7 +3,7 @@
  * (which performs it) and scripts/loadtest/verify.ts (which checks the database against it).
  * Pure functions, no dependencies: it runs unchanged in k6, Node and Vitest.
  *
- * Learners are numbered 1…100. The rules:
+ * Learners are numbered 1…200 (any count works: every rule is modulo-based). The rules:
  *  - answers: MCQ q (0-based) gets option (7·i + 3·q) mod 4; short answer q gets a fixed text.
  *    The first five MCQs are first answered with a different option and changed later
  *    (answer changes are exercised; the final answer is the one above).
@@ -45,7 +45,7 @@ export function startsLate(i, users) {
   return users >= 5 && i === users;
 }
 
-/** Timelines (seconds after the assessment's start time). "quick" for 1–20 users, "full" for 50–100. */
+/** Timelines (seconds after the assessment's start time). "quick" for 1–20 users, "full" for 50–200. */
 export const PROFILES = {
   quick: {
     loginLeadS: 60,

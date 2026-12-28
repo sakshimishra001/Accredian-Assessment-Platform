@@ -2,6 +2,8 @@
 
 Audience: the engineering team that will connect the Accredian Assessment Platform to production infrastructure.
 
+**Setting up staging? Start with [STAGING-HANDOVER.md](STAGING-HANDOVER.md)** (checklist: resources, settings, first deploy, sign-off checks).
+
 Source documents: *Production Readiness Review* and *P0 Blocker Remediation Plan* (both 21 December 2026, based on commit `411bfd6`). This document records what the application team implemented for each P0 work package (WP1–WP8), what was tested, and what engineering still has to do.
 
 **Status legend**

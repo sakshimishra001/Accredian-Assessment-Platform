@@ -4,8 +4,8 @@
  *
  *   LOADTEST_PASSWORD=… npx tsx --conditions=react-server --env-file=.env scripts/loadtest/seed.ts --confirm [--lead-minutes 4] [--base-only]
  *
- * Idempotent base data (created once, reused): 100 learners, 5 proctors, 1 unassigned proctor,
- * 1 admin, 1 probe learner; the LOADTEST course, batch (100 learners) and probe batch; the LOADTEST
+ * Idempotent base data (created once, reused): 200 learners, 5 proctors, 1 unassigned proctor,
+ * 1 admin, 1 probe learner; the LOADTEST course, batch (200 learners) and probe batch; the LOADTEST
  * paper (20 MCQs + 2 short answers). Every run adds a NEW "LOADTEST Assessment <run>" (each learner
  * has one attempt per assessment), starting --lead-minutes from now: 30-minute duration in a 35-minute
  * window, proctoring with focus + clipboard monitoring (limit 20, WARN — never locks), camera required
