@@ -18,7 +18,7 @@ import { db } from "@/server/db";
 import { AuditAction } from "@/server/audit";
 import { assessmentTimeSweepHandler } from "@/server/jobs/handlers/assessment-time-sweep";
 import type { JobLogEntry } from "@/server/jobs/runner";
-import { ASSESSMENT_TIME_SWEEP_TYPE, slotDedupeKey, slotStart } from "@/server/jobs/scheduler";
+import { ASSESSMENT_TIME_SWEEP_TYPE, PROCTORING_EVIDENCE_PURGE_TYPE, slotDedupeKey, slotStart } from "@/server/jobs/scheduler";
 import { createMysqlJobStore } from "@/server/jobs/store";
 import type { JobContext } from "@/server/jobs/types";
 import { JobWorker } from "@/server/jobs/worker";
@@ -119,7 +119,7 @@ beforeAll(async () => {
   if (assessments + attempts + unfinishedSweeps !== 0) {
     throw new Error(`Refusing to run: the database already holds ${assessments} assessment(s), ${attempts} attempt(s) and ${unfinishedSweeps} unfinished sweep(s) this test didn't create.`);
   }
-  for (const j of await db.job.findMany({ where: { type: ASSESSMENT_TIME_SWEEP_TYPE }, select: { id: true } })) created.jobsBefore.add(j.id);
+  for (const j of await db.job.findMany({ where: { type: { in: [ASSESSMENT_TIME_SWEEP_TYPE, PROCTORING_EVIDENCE_PURGE_TYPE] } }, select: { id: true } })) created.jobsBefore.add(j.id);
 
   now = await store.now();
   admin = await db.user.create({ data: { email: `worker-${RUN}-admin@example.invalid`, name: "Worker test admin", role: "ADMIN" } });
@@ -160,7 +160,7 @@ afterAll(async () => {
   await db.course.deleteMany({ where: { id: { in: created.courses } } });
   await db.auditLog.deleteMany({ where: { actorId: { in: created.users } } });
   await db.user.deleteMany({ where: { id: { in: created.users } } });
-  await db.job.deleteMany({ where: { type: ASSESSMENT_TIME_SWEEP_TYPE, id: { notIn: [...created.jobsBefore] } } });
+  await db.job.deleteMany({ where: { type: { in: [ASSESSMENT_TIME_SWEEP_TYPE, PROCTORING_EVIDENCE_PURGE_TYPE] }, id: { notIn: [...created.jobsBefore] } } });
   const left = await Promise.all([db.assessment.count(), db.assessmentAttempt.count(), db.user.count({ where: { id: { in: created.users } } })]);
   console.log(`[mysql-observation] cleanup: assessments=${left[0]} attempts=${left[1]} users=${left[2]}`);
 });
@@ -172,7 +172,11 @@ describe("worker on MySQL: scheduled assessment.time_sweep", () => {
     const worker = new JobWorker({ store, log: (e) => log.push(e), workerId: `mysql-test-${RUN}`, checkEveryMs: 1_000, pollMs: 200 });
     const result = await worker.runUntilIdle();
     await worker.stop();
-    expect(result.claimed).toBe(1);
+    // Two recurring jobs are due in a fresh database: this sweep and the proctoring snapshot purge (WP7).
+    expect(result.claimed).toBe(2);
+    const purges = await db.job.findMany({ where: { type: PROCTORING_EVIDENCE_PURGE_TYPE, id: { notIn: [...created.jobsBefore] } } });
+    expect(purges).toHaveLength(1);
+    expect(purges[0]).toMatchObject({ status: "SUCCEEDED", attempts: 1, leaseOwner: null, lastError: null });
 
     const jobs = await db.job.findMany({ where: { type: ASSESSMENT_TIME_SWEEP_TYPE, id: { notIn: [...created.jobsBefore] } } });
     expect(jobs).toHaveLength(1);
