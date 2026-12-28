@@ -10,10 +10,17 @@ import { getTestDatabaseUrl } from "./test-database";
  * migration history is emptied, so the run starts from a known state (tests that refuse to run beside
  * other data, such as the worker test, rely on it).
  */
-export default function setup(): Promise<void> {
-  // The URL guard throws synchronously, before anything runs.
-  const url = getTestDatabaseUrl();
-  return setupMysql(url);
+export default async function setup(): Promise<void> {
+  try {
+    // The URL guard throws synchronously, before anything runs.
+    const url = getTestDatabaseUrl();
+    await setupMysql(url);
+  } catch (error) {
+    // Vitest 5 can crash while source-mapping a global-setup error ("code.charCodeAt is not a
+    // function"), which hides it; print it plainly first.
+    console.error("Integration global setup failed:", error instanceof Error ? (error.stack ?? error.message) : error);
+    throw error;
+  }
 }
 
 async function setupMysql(url: string): Promise<void> {
