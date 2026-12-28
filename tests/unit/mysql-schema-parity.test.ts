@@ -40,6 +40,7 @@ const STRING_TYPES: Record<string, string> = {
   "User.email": "VarChar(254)", // RFC 5321 max, validated .max(254)
   "User.name": "VarChar(255)", // 120
   "Session.userAgent": "VarChar(512)", // truncated to 500 on write
+  "ProctoringConsent.userAgent": "VarChar(512)", // truncated to 512 on write (WP7)
   "Course.name": "VarChar(255)", // 120
   "Course.description": "Text", // 2,000
   "Batch.name": "VarChar(255)", // 120

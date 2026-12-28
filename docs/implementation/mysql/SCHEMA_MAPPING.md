@@ -79,6 +79,7 @@ character takes 4 bytes. `MEDIUMTEXT` holds 16 MB.
 | `User.email` | `VARCHAR(254)` | `.max(254)`; stored lower-cased |
 | `User.name` | `VARCHAR(255)` | 120 |
 | `Session.userAgent` | `VARCHAR(512)` | truncated to 500 (`auth/session.ts`) |
+| `ProctoringConsent.userAgent` | `VARCHAR(512)` | truncated to 512 (`services/attempts.ts`, WP7) |
 | `Course.name`, `Batch.name` | `VARCHAR(255)` | 120 |
 | `Course.description` | `TEXT` | 2,000 |
 | `Question.text`, `Question.guidance` | `TEXT` | 5,000 |

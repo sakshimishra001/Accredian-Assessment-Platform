@@ -4,7 +4,7 @@ CREATE TABLE `proctoring_consents` (
     `learnerId` VARCHAR(191) NOT NULL,
     `assessmentId` VARCHAR(191) NOT NULL,
     `attemptId` VARCHAR(191) NOT NULL,
-    `noticeVersion` VARCHAR(64) NOT NULL,
+    `noticeVersion` VARCHAR(191) NOT NULL,
     `consentedAt` DATETIME(3) NOT NULL,
     `ipAddress` VARCHAR(191) NULL,
     `userAgent` VARCHAR(512) NULL,
@@ -14,7 +14,7 @@ CREATE TABLE `proctoring_consents` (
     INDEX `proctoring_consents_learnerId_idx`(`learnerId`),
     INDEX `proctoring_consents_assessmentId_idx`(`assessmentId`),
     PRIMARY KEY (`id`)
-) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_ci;
 
 -- AddForeignKey
 ALTER TABLE `proctoring_consents` ADD CONSTRAINT `proctoring_consents_learnerId_fkey` FOREIGN KEY (`learnerId`) REFERENCES `users`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;

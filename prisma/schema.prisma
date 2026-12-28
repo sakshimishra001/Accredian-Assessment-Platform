@@ -1114,7 +1114,7 @@ model ProctoringConsent {
   learnerId     String   @db.VarChar(191)
   assessmentId  String   @db.VarChar(191)
   attemptId     String   @unique @db.VarChar(191)
-  noticeVersion String   @db.VarChar(64)
+  noticeVersion String   @db.VarChar(191)
   /// Server time of the agreement.
   consentedAt   DateTime @db.DateTime(3)
   ipAddress     String?  @db.VarChar(191)
