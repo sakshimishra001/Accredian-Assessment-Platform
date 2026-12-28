@@ -68,6 +68,7 @@ Give the `web` and `worker` containers the **same** environment. Both validate i
 |---|---|---|
 | `NODE_ENV` | set by the image | `production`. Production rules apply. |
 | `DATABASE_URL` | **yes** | `mysql://USER:PASSWORD@HOST:3306/DATABASE`. Percent-encode special characters in the password. The database name must not contain `test`. **No query parameters**: the app refuses them, so TLS options can't be set in the URL (see [MySQL server and connection](#mysql-server-and-connection)). |
+| `MYSQL_TLS`, `MYSQL_TLS_CA` | no (`off`) | `off` behind the Cloud SQL Auth Proxy (recommended); `verify` (+ `MYSQL_TLS_CA` for a private CA) for a direct TLS connection. See [Encryption in transit](#mysql-server-and-connection). |
 | `DB_POOL_MAX` | no (5) | Connections per container. Size it so (web instances + worker instances) × `DB_POOL_MAX` stays below the server's `max_connections`. |
 | `DB_TX_MAX_WAIT_MS` | no (10000) | How long a transaction waits for a free pooled connection before the request is answered "busy" (1000–10000). Prisma's own default of 2 s made exam start and submit fail when 80+ learners acted in the same second. |
 | `DB_TX_TIMEOUT_MS` | no (10000) | Longest an interactive transaction may run, unless the code sets its own (1000–120000). |
@@ -134,8 +135,9 @@ Migrations are forward-only, and the image allows only `deploy` and `status`. If
 - **Session settings:** the application sets READ COMMITTED and UTC on every connection itself. Web and worker check them at startup and exit 1 if they're wrong.
 - **Connections:** each web or worker container opens up to `DB_POOL_MAX` (default 5). Keep (all containers × `DB_POOL_MAX`) plus the migrate job and admin tools below `max_connections`.
 - **Encryption in transit:**
-  - The application's MySQL connection has **no TLS option**: `DATABASE_URL` query parameters are refused, and the driver configuration sets no TLS. Connect over a private network path, for example private IP inside the VPC, or a Cloud SQL Auth Proxy sidecar listening on `127.0.0.1` that encrypts to the instance.
-  - A server that *requires* TLS from clients will refuse the app. Changing that needs application work.
+  - `MYSQL_TLS` sets the application's MySQL encryption (`DATABASE_URL` query parameters are refused, so TLS can't be set in the URL):
+    - `off` (default): no TLS from the app. Use it with a Cloud SQL Auth Proxy sidecar on `127.0.0.1`, which encrypts to the instance (**recommended on Cloud Run**), or a private network path.
+    - `verify`: TLS with the server certificate checked against the system's trusted CAs, or against `MYSQL_TLS_CA` (PEM) for a private CA such as Cloud SQL's server CA. Use it when connecting to the database directly, e.g. a server that requires TLS from clients.
   - The `migrate` image passes `MYSQL_DIRECT_URL` to the Prisma CLI unchanged, so Prisma's own URL options apply there. That path wasn't tested.
 - **Unix sockets:** `DATABASE_URL` must name a host. The Cloud SQL unix-socket path (`/cloudsql/…`) isn't supported.
 - **Users:** use separate accounts.

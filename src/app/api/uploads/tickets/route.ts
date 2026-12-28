@@ -1,5 +1,6 @@
 import { assertSameOrigin, errorResponse, readJson, requireApiUser } from "@/server/files/http";
 import { createUploadTicket, DirectUploadsOffError } from "@/server/services/direct-uploads";
+import { enforceRequestLimit } from "@/server/security/request-limits";
 
 /**
  * Direct upload, step 1 (Task 3.2e): authorize an answer-file or material upload and return a
@@ -12,6 +13,7 @@ export async function POST(request: Request) {
   const user = await requireApiUser();
   if (user instanceof Response) return user;
   try {
+    await enforceRequestLimit("upload", user.id);
     assertSameOrigin(request);
     const data = await createUploadTicket(user, await readJson(request));
     return Response.json({ ok: true, data }, { headers: { "Cache-Control": "no-store" } });

@@ -412,7 +412,7 @@ If Upstash fails, each instance falls back to its own memory, with a 500 ms time
   - **Exit 2** if the check itself can't run (database unreachable, configuration).
 - **Runbooks** in `docs/operations/`:
   - `BACKUP-AND-RESTORE.md`: Cloud SQL daily backups + PITR, deletion protection, file bucket versioning/soft delete (none on the evidence bucket, on purpose), point-in-time clone, whole-instance and single-file restore, quarterly restore drill with pass criteria (RPO ≤ 5 min, RTO ≤ 1 h, proposed).
-  - `MONITORING-AND-ALERTS.md`: every signal the app emits, the ops-check job set-up, 12 alert policies with thresholds, exam-day dashboard.
+  - `MONITORING-AND-ALERTS.md`: every signal the app emits, the ops-check job set-up, 14 alert policies with thresholds, exam-day dashboard.
   - `EXAM-DAY-RUNBOOK.md`: roles, T-7d/T-1d/T-30m checklists, symptom → check → action table (busy, sign-in, scanner, Redis, worker, email, database down, mass mistake), after-exam checks.
   - Plus `DATA-REQUESTS.md` (WP7).
 
@@ -437,9 +437,42 @@ If Upstash fails, each instance falls back to its own memory, with a 500 ms time
 
 ---
 
+## Gate A: development items before staging (P1 items 10, 11, 14, 18)
+
+**Status:** done locally (A). CI runs once the branch is pushed.
+
+- **CI (item 10):** `.github/workflows/ci.yml`, on every push and pull request:
+  - quality job: type check, lint, unit tests, production build, worker scripts build, `npm audit --omit=dev` (fails on any high/critical advisory except the 4 accepted Prisma CLI findings);
+  - **integration** job: the full MySQL 8.4 integration suite, including the 50/80/100/200-learner burst tests, against a throwaway `mysql:8.4` service container (`assessment_test` on port 3310);
+  - **outbox** job: the outbox lease tests against a second throwaway container (`outbox_it` on port 3309).
+
+  The CI database passwords belong to containers that only exist for one run. **This is how the database tests deferred above get run**, without Docker on this laptop.
+- **Error reporting (item 11):**
+  - `src/server/observability/error-report.ts` plus `onRequestError` in `src/instrumentation.ts`: unexpected server errors become one JSON line in Cloud Error Reporting's format.
+  - No vendor SDK, no new dependency.
+  - The path is logged without its query string; headers and bodies are never included.
+  - Expected refusals and redirects are skipped.
+- **Per-user request limits (item 14):**
+  - `src/server/security/request-limits.ts` covers autosave, submit, uploads, downloads and reports, each per user. Limits are shared through Upstash, and a limiter fault always allows the request.
+  - Over the limit: **429 + Retry-After**, which the exam client already retries (answers are never lost).
+  - Allowances are far above human use; autosave allows 2 per second sustained. See `docs/security.md`.
+- **Docs (item 18):** DOCKER.md no longer says MySQL has no TLS option; `MYSQL_TLS` / `MYSQL_TLS_CA` are documented, with a settings row.
+
+| Check | Result |
+|---|---|
+| `tests/unit/error-report.test.ts` (9), `tests/unit/request-limits.test.ts` (6), `answer-sync` (exam client retries 429) | Pass |
+| Full unit suite | **1,495/1,495 passed** (82 files) |
+| typecheck, lint, build | Pass (2 baseline lint warnings; only the known Edge `process.exit` build warning) |
+| CI on GitHub | **Pending push** |
+
+### Not changed (decision for the owner)
+Production still **accepts** `EMAIL_PROVIDER=outbox` (no email sent) and `MALWARE_SCANNER=none` (no scanning), so staging can start before the relay and clamd exist. Before real learners, set `smtp` and `clamav`. If you want, production can be made to refuse the unsafe values.
+
+---
+
 ## Deferred validation
 
-Run these when a MySQL 8.4 server is available: Docker on a machine with ≥ 8 GB of free RAM, a native MySQL 8.4 install, or CI.
+Run these when a MySQL 8.4 server is available: **the CI workflow runs the integration and outbox suites automatically once the branch is pushed**; otherwise Docker on a machine with ≥ 8 GB of free RAM or a native MySQL 8.4 install.
 
 | Item | Command / procedure | Owner |
 |---|---|---|

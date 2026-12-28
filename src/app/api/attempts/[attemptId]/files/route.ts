@@ -1,6 +1,7 @@
 import { MAX_ANSWER_MB } from "@/lib/files/types";
 import { assertSameOrigin, errorResponse, readUpload, requireApiUser } from "@/server/files/http";
 import { assertCanUpload, uploadAnswerFile } from "@/server/services/files";
+import { enforceRequestLimit } from "@/server/security/request-limits";
 
 /**
  * Learner: upload (or replace) a file for an answer in their own open attempt
@@ -12,6 +13,7 @@ export async function POST(request: Request, ctx: RouteContext<"/api/attempts/[a
   const user = await requireApiUser();
   if (user instanceof Response) return user;
   try {
+    await enforceRequestLimit("upload", user.id);
     assertCanUpload(user, "answer");
     assertSameOrigin(request);
     const { attemptId } = await ctx.params;

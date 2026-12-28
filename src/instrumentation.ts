@@ -25,3 +25,13 @@ function exitOnStartupError(err: unknown): never {
   console.error("The server will not start until this is fixed.");
   return process.exit(1);
 }
+
+/**
+ * Every server error Next.js captures (rendering, route handlers, server actions, proxy) is reported
+ * as one JSON line that Google Cloud Error Reporting groups (src/server/observability/error-report.ts).
+ * No headers, cookies, bodies or query strings are included.
+ */
+export async function onRequestError(err: unknown, request: { path: string; method: string }, context: { routePath?: string; routeType?: string }) {
+  const { reportServerError } = await import("./server/observability/error-report");
+  reportServerError(err, request, context);
+}

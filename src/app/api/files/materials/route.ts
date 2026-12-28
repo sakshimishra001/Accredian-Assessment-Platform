@@ -2,6 +2,7 @@ import { revalidatePath } from "next/cache";
 import { MAX_MATERIAL_MB } from "@/lib/files/types";
 import { assertSameOrigin, errorResponse, readUpload, requireApiUser } from "@/server/files/http";
 import { addMaterial, assertCanUpload } from "@/server/services/files";
+import { enforceRequestLimit } from "@/server/security/request-limits";
 
 /**
  * Admin: attach a supporting material to a question of a draft paper (multipart: file,
@@ -11,6 +12,7 @@ export async function POST(request: Request) {
   const user = await requireApiUser();
   if (user instanceof Response) return user;
   try {
+    await enforceRequestLimit("upload", user.id);
     assertCanUpload(user, "material");
     assertSameOrigin(request);
     const { upload, field } = await readUpload(request, MAX_MATERIAL_MB * 1024 * 1024);

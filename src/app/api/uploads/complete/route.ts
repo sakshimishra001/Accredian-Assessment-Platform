@@ -1,6 +1,7 @@
 import { revalidatePath } from "next/cache";
 import { assertSameOrigin, errorResponse, readJson, requireApiUser } from "@/server/files/http";
 import { completeDirectUpload, DirectUploadsOffError } from "@/server/services/direct-uploads";
+import { enforceRequestLimit } from "@/server/security/request-limits";
 
 /**
  * Direct upload, step 3 (Task 3.2e): after the browser's PUT, check the uploaded object and record
@@ -11,6 +12,7 @@ export async function POST(request: Request) {
   const user = await requireApiUser();
   if (user instanceof Response) return user;
   try {
+    await enforceRequestLimit("upload", user.id);
     assertSameOrigin(request);
     const body = await readJson(request);
     const data = await completeDirectUpload(user, body);

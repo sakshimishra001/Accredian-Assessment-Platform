@@ -21,6 +21,6 @@ export async function POST(request: Request, ctx: RouteContext<"/api/attempts/[a
       const r = await saveResponses(user, attemptId, { responses: body?.responses }, receivedAt);
       return { saved: r.saved, ignored: r.ignored, remainingSeconds: r.remainingSeconds, savedAt: r.savedAt };
     },
-    { write: true },
+    { write: true, limit: "autosave" },
   );
 }

@@ -2,6 +2,7 @@ import "server-only";
 import { Role } from "@/generated/prisma/enums";
 import { assertSameOrigin, errorResponse, HttpError, requireApiUser } from "../files/http";
 import type { SessionUser } from "../auth/session";
+import { enforceRequestLimit, type RequestKind } from "../security/request-limits";
 
 /*
  * Plumbing for the exam's own route handlers (autosave, submit, clock). The exam screen calls these
@@ -31,13 +32,14 @@ export async function learnerRoute(
   request: Request,
   params: Promise<{ attemptId: string }>,
   handle: (user: SessionUser, attemptId: string) => Promise<unknown>,
-  options: { write: boolean },
+  options: { write: boolean; limit?: RequestKind },
 ): Promise<Response> {
   const user = await requireApiUser();
   if (user instanceof Response) return user;
   try {
     if (options.write) assertSameOrigin(request);
     if (user.role !== Role.LEARNER) throw new HttpError(403, "Only learners can do this.");
+    if (options.limit) await enforceRequestLimit(options.limit, user.id);
     const { attemptId } = await params;
     const data = await handle(user, attemptId);
     return Response.json({ ok: true, data }, { headers: { "Cache-Control": "no-store" } });

@@ -135,6 +135,33 @@ SMTP password is never logged or stored; stored errors hold the relay's reply te
 - **Data requests** (access, correction, deletion): manual, by runbook:
   `docs/operations/DATA-REQUESTS.md`.
 
+## Request limits (P1 item 14)
+
+Per user, shared across instances when `REDIS_DRIVER=upstash` (`src/server/security/request-limits.ts`).
+Over the allowance the answer is **429** with `Retry-After`; nothing is done. The exam client retries
+429 with backoff, so a limited autosave or submit is delayed, never lost. If the limiter's store fails,
+requests are allowed.
+
+| Kind | Endpoints | Allowance | Lock (doubling, cap) |
+|---|---|---|---|
+| autosave | `POST /api/attempts/:id/responses` | 600 / 5 min (2 per second) | 5 s, 1 min |
+| submit | `POST /api/attempts/:id/submit` | 30 / 5 min | 10 s, 1 min |
+| upload | answer files, materials, direct-upload tickets and completion | 120 / 10 min | 30 s, 5 min |
+| download | `GET /api/files/:id`, proctor evidence images | 300 / 5 min | 10 s, 2 min |
+| report | CSV/PDF report downloads | 30 / 5 min | 30 s, 5 min |
+
+Log line: `request.rate_limited` (kind and wait; no user id). Sign-in has its own throttle (above).
+Network-level limits (Cloud Armor) can be added in front of the service as well.
+
+## Error reporting (P1 item 11)
+
+Unexpected server errors (rendering, route handlers, server actions) are written as one JSON line in
+Google Cloud Error Reporting's format (`src/server/observability/error-report.ts`, hooked in through
+`onRequestError` in `src/instrumentation.ts`). On Cloud Run they appear in Error Reporting, grouped,
+with notifications configurable there. Only the method, the path **without** its query string and the
+route are included (never headers, cookies, bodies or query values). Expected refusals (validation,
+not found, forbidden, conflict, unavailable) and redirects are not reported.
+
 ## Audit log
 
 Recorded (never passwords, exam passwords, set-password links or file contents): sign-in success,

@@ -10,6 +10,8 @@
 | `GET /api/health/live` | web | Process is up (no dependencies checked) |
 | `GET /api/health/ready` | web | Database answers in time; 503 otherwise |
 | `ops.check` log line + exit code | `node dist/scripts/ops-check.mjs` (worker image), Cloud Run Job every 5 min | Worker, outbox and retention health. Exit 1 = critical problem, 2 = check couldn't run |
+| `server.error` | web logs (ERROR, Error Reporting format) | An unexpected server error; grouped in Cloud Error Reporting |
+| `request.rate_limited` | web logs (WARN) | A user hit a per-user request limit (P1 item 14) |
 | `db.busy` | web logs (WARN) | A request got "server busy" (pool or transaction wait exhausted, WP6) |
 | `malware_scan.unavailable` | web logs | clamd unreachable; uploads refused (WP4) |
 | `redis.fallback` | web logs | Upstash failing; this instance fell back to memory (WP5) |
@@ -50,6 +52,8 @@ The job needs the same production settings as the worker (production validation 
 | 10 | Worker restarts | Worker service restarts > 3 in 15 min | Page |
 | 11 | Backups | Cloud SQL backup failed (Cloud SQL activity log) | Warn |
 | 12 | Email | `ops.check` warning `emails_failed` 3 runs in a row | Warn |
+| 13 | New error type | Cloud Error Reporting: notify on a new error group or a spike | Page during exams |
+| 14 | Rate limiting | `request.rate_limited` > 20 in 5 min (a client looping, or limits too tight) | Warn |
 
 ## Dashboard (one page, for exam day)
 

@@ -22,6 +22,6 @@ export async function POST(request: Request, ctx: RouteContext<"/api/attempts/[a
       revalidatePath("/learner", "layout");
       return { status: r.status, savedResponses: r.savedResponses, alreadySubmitted: r.alreadySubmitted, lateAnswersIgnored: r.lateAnswersIgnored };
     },
-    { write: true },
+    { write: true, limit: "submit" },
   );
 }

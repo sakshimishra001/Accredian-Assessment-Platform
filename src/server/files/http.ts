@@ -5,6 +5,7 @@ import { getCurrentUser } from "../auth/current-user";
 import type { SessionUser } from "../auth/session";
 import { DATABASE_BUSY_MESSAGE, isDatabaseBusy } from "../db-busy";
 import { env } from "../env";
+import { RateLimitedError } from "../security/request-limits";
 
 /*
  * Shared plumbing for the file route handlers: authentication, multipart parsing, error → status
@@ -25,6 +26,7 @@ export class HttpError extends Error {
 
 /** JSON error body in the same shape as ActionResult failures. */
 export function errorResponse(err: unknown) {
+  if (err instanceof RateLimitedError) return Response.json({ ok: false, error: err.message }, { status: 429, headers: { "Retry-After": String(err.retryAfterSeconds) } });
   if (err instanceof HttpError) return Response.json({ ok: false, error: err.message }, { status: err.status });
   if (err instanceof DomainError) return Response.json({ ok: false, error: err.message, fieldErrors: err.fieldErrors }, { status: STATUS[err.code] });
   if (isDatabaseBusy(err)) {
