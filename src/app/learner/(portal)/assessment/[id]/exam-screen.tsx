@@ -10,7 +10,7 @@ import { Logo } from "@/components/proto/app-shell";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { AnswerText } from "./answer-text";
-import { attemptRuleText, type SectionAttemptRule } from "@/lib/papers/rules";
+import { attemptRuleText, sectionAnswerLimit, sectionLimitMessage, type SectionAttemptRule } from "@/lib/papers/rules";
 import { QUESTION_TYPES, hasOptions } from "@/lib/questions/types";
 import { formatTime } from "@/prototype/lib/format";
 import { useToast } from "@/prototype/toast";
@@ -21,7 +21,8 @@ import { createFaceMonitor, type FaceReport, type FaceStatus } from "@/lib/proct
 import { LOCK_MESSAGE, TERMINATION_MESSAGE, type LockedBy, type TerminatedBy } from "@/lib/learner/staff-action";
 import { createFocusMonitor } from "@/lib/proctoring/focus-monitor";
 import { createDepartureTracker, createFullscreenMonitor, type FullscreenState } from "@/lib/proctoring/fullscreen-monitor";
-import { attemptClockAction, recordProctoringEventAction, reportFocusLossAction, saveResponsesAction, submitAttemptAction } from "@/server/actions/attempts";
+import { recordProctoringEventAction, reportFocusLossAction } from "@/server/actions/attempts";
+import { AnswerSync, browserClock, browserDraftStore, httpTransport, SYNC, type ApiResult, type Draft, type SaveState } from "@/lib/learner/answer-sync";
 import type { AttemptView, ExamGroup, ExamQuestion } from "@/server/services/attempts";
 import { AnswerFiles, QuestionMaterials, type AnswerFile } from "./answer-files";
 import { CameraGate, cameraPermission, CameraPip, CameraWarningBanner, liveCameraStream, stopCamera, useCameraLease } from "./camera";
@@ -39,10 +40,6 @@ import { createScreenMonitor, type ScreenEventType, type ScreenProblem, type Scr
 import { createSnapshotScheduler } from "@/lib/proctoring/snapshot-schedule";
 import { enterFullscreen, FULLSCREEN_DENIED, FULLSCREEN_UNSUPPORTED, FullscreenGate, isFullscreen, leaveFullscreen, useFullscreenSupported } from "./fullscreen";
 
-/** Changed answers are saved this long after the last edit (and immediately when moving between questions). */
-const AUTOSAVE_DELAY_MS = 2_000;
-/** After a failed save, try again this often while there are unsaved answers. */
-const RETRY_MS = 10_000;
 /** How often the screen asks the server for the attempt's clock (pause / resume, time left). */
 const CLOCK_POLL_MS = 15_000;
 const CLOCK_POLL_PAUSED_MS = 5_000;
@@ -52,18 +49,18 @@ const PAUSED_ERROR = /paused/i;
 const TERMINATED_ERROR = /assessment has been terminated/i;
 /** Focus monitoring locked the attempt (the server's message). */
 const LOCKED_ERROR = /has been locked/i;
+/** The attempt is already closed (submitted elsewhere, or time up). */
+const CLOSED_ERROR = /already been submitted|Time is up/;
+/** A clock request that hasn't answered by then is abandoned (the next poll tries again). */
+const CLOCK_TIMEOUT_MS = 15_000;
+
+type Clock = { status: string; paused: boolean; locked: boolean; lockedBy: LockedBy | null; terminatedBy: TerminatedBy | null; remainingSeconds: number };
 
 interface Item {
   q: ExamQuestion;
   group?: ExamGroup;
   sectionId: string;
 }
-interface Draft {
-  selected: string[];
-  text: string;
-  marked: boolean;
-}
-type SaveState = { kind: "saved"; at: Date | null } | { kind: "saving" } | { kind: "pending" } | { kind: "error"; message: string };
 
 const EMPTY: Draft = { selected: [], text: "", marked: false };
 const isAnswered = (q: ExamQuestion, d: Draft | undefined, files = 0) => files > 0 || (!!d && (hasOptions(q.type) ? d.selected.length > 0 : d.text.trim() !== ""));
@@ -91,20 +88,38 @@ export function ExamScreen({ view }: { view: AttemptView }) {
   // Uploaded answer files per question (saved on the server as soon as they are uploaded).
   const [files, setFiles] = useState<Record<string, AnswerFile[]>>(() => Object.fromEntries(view.responses.map((r) => [r.assessmentQuestionId, r.attachments])));
   const fileCount = (id: string) => files[id]?.length ?? 0;
-  // Per-question sequence numbers continue from the server's, so a delayed save never overwrites a newer one.
-  const seq = useRef<Record<string, number>>(Object.fromEntries(view.responses.map((r) => [r.assessmentQuestionId, r.clientSeq])));
-  const dirty = useRef<Set<string>>(new Set());
-  const draftsRef = useRef(drafts);
-  useEffect(() => {
-    draftsRef.current = drafts;
-  }, [drafts]);
-  const inFlight = useRef<Promise<void> | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** A section's answered items (a case/passage is one item, answered when any of its parts is) — the unit of its answer limit. */
+  const answeredItemsIn = (sectionId: string, draftOf: (id: string) => Draft | undefined = (id) => drafts[id]) =>
+    new Set(
+      items
+        .filter((it) => it.sectionId === sectionId && isAnswered(it.q, draftOf(it.q.assessmentQuestionId), fileCount(it.q.assessmentQuestionId)))
+        .map((it) => it.group?.id ?? it.q.assessmentQuestionId),
+    );
   const closing = useRef(false);
+  const [saveState, setSaveState] = useState<SaveState>({ kind: "saved", at: view.responses.length ? new Date(Math.max(...view.responses.map((r) => new Date(r.updatedAt).getTime()))) : null });
+  // The server's refusal of a save (terminated, locked, closed, paused): handled by the latest render's functions.
+  const refused = useRef<(message: string) => void>(() => {});
+  // Autosave, retries, local recovery and submit (lib/learner/answer-sync.ts). Sequence numbers continue
+  // from the server's, so a delayed save never overwrites a newer one.
+  const [sync] = useState(
+    () =>
+      new AnswerSync({
+        transport: httpTransport(attempt.id),
+        store: typeof window === "undefined" ? null : browserDraftStore(attempt.id),
+        clock: browserClock,
+        onState: setSaveState,
+        onRefused: (message) => refused.current(message),
+        onTimeSync: (seconds) => {
+          if (!pausedRef.current) deadline.current = Date.now() + seconds * 1000;
+        },
+        initial: view.responses.map((r) => ({ id: r.assessmentQuestionId, draft: { selected: r.selectedOptionIds, text: r.textAnswer ?? "", marked: r.markedForReview }, seq: r.clientSeq })),
+        lastSavedAt: null,
+      }),
+  );
+  const api = useMemo(() => httpTransport(attempt.id), [attempt.id]);
 
   const [index, setIndex] = useState(0);
   const [visited, setVisited] = useState<Set<string>>(() => new Set(items[0] ? [items[0].q.assessmentQuestionId] : []));
-  const [saveState, setSaveState] = useState<SaveState>({ kind: "saved", at: view.responses.length ? new Date(Math.max(...view.responses.map((r) => new Date(r.updatedAt).getTime()))) : null });
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -171,9 +186,20 @@ export function ExamScreen({ view }: { view: AttemptView }) {
 
   /** Who did it, from the server's clock — when the screen only learnt *that* it happened (a refused save). */
   function resolveWho(apply: (clock: { lockedBy: LockedBy | null; terminatedBy: TerminatedBy | null }) => void) {
-    attemptClockAction(attempt.id)
-      .then((r) => r.ok && apply(r.data!))
+    fetchClock()
+      .then((r) => r.ok && apply(r.data))
       .catch(() => {});
+  }
+
+  /** The attempt's clock from the server (a route handler, so it never waits behind other requests), with a time limit. */
+  async function fetchClock(): Promise<ApiResult<Clock>> {
+    const controller = new AbortController();
+    const t = setTimeout(() => controller.abort(), CLOCK_TIMEOUT_MS);
+    try {
+      return (await api.clock(controller.signal)) as ApiResult<Clock>;
+    } finally {
+      clearTimeout(t);
+    }
   }
 
   /** The attempt was terminated (violation limit, proctor or administrator): stop everything. */
@@ -181,8 +207,7 @@ export function ExamScreen({ view }: { view: AttemptView }) {
     if (!by) resolveWho((c) => c.terminatedBy && setTerminated(c.terminatedBy));
     closing.current = true;
     deadline.current = null;
-    if (timer.current) clearTimeout(timer.current);
-    dirty.current.clear();
+    sync.stop(true);
     setConfirmSubmit(false);
     setViolationAlert(null);
     // Who is filled in when known (the clock is asked otherwise); until then a neutral message.
@@ -197,8 +222,7 @@ export function ExamScreen({ view }: { view: AttemptView }) {
     if (by) setLockedBy(by);
     else resolveWho((c) => c.lockedBy && setLockedBy(c.lockedBy));
     lockedRef.current = true;
-    if (timer.current) clearTimeout(timer.current);
-    dirty.current.clear();
+    sync.stop(true);
     setConfirmSubmit(false);
     setViolationAlert(null);
     setLocked(true);
@@ -211,69 +235,43 @@ export function ExamScreen({ view }: { view: AttemptView }) {
   function enterPause(remainingSeconds?: number) {
     pausedRef.current = true;
     deadline.current = null;
+    sync.pause();
     if (remainingSeconds !== undefined) setRemaining(remainingSeconds);
     setPaused(true);
-  }
-
-  /** The unsaved answers, in the shape the attempt service expects. */
-  function pending() {
-    return [...dirty.current].map((id) => {
-      const d = draftsRef.current[id] ?? EMPTY;
-      return { assessmentQuestionId: id, selectedOptionIds: d.selected, textAnswer: d.text, markedForReview: d.marked, clientSeq: seq.current[id] };
-    });
   }
 
   /** The attempt was closed on the server (submitted elsewhere or time up): show the outcome. */
   function closed(message: string) {
     if (closing.current) return;
     closing.current = true;
+    sync.stop(true);
     stopCamera();
     stopScreen();
     toast.info("Your attempt is closed", message);
     router.refresh();
   }
 
-  /** Save every changed answer. One request at a time; edits made meanwhile are saved right after. */
-  async function flush(): Promise<boolean> {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = null;
-    if (inFlight.current) await inFlight.current;
-    const batch = pending();
-    if (batch.length === 0 || closing.current) return true;
-    let ok = false;
-    const run = (async () => {
-      setSaveState({ kind: "saving" });
-      try {
-        const result = await saveResponsesAction(attempt.id, batch);
-        if (result.ok) {
-          // Only clear what was sent and hasn't changed since.
-          for (const r of batch) if (seq.current[r.assessmentQuestionId] === r.clientSeq) dirty.current.delete(r.assessmentQuestionId);
-          deadline.current = Date.now() + result.data!.remainingSeconds * 1000;
-          setSaveState(dirty.current.size ? { kind: "pending" } : { kind: "saved", at: new Date(result.data!.savedAt) });
-          ok = true;
-        } else if (TERMINATED_ERROR.test(result.error)) {
-          enterTerminated();
-        } else if (LOCKED_ERROR.test(result.error)) {
-          enterLocked();
-        } else if (/already been submitted|Time is up/.test(result.error)) {
-          closed(result.error);
-        } else if (PAUSED_ERROR.test(result.error)) {
-          // Kept as unsaved; saved as soon as the assessment resumes.
-          enterPause();
-          setSaveState({ kind: "pending" });
-        } else {
-          setSaveState({ kind: "error", message: result.error });
-        }
-      } catch {
-        setSaveState({ kind: "error", message: "No connection — your latest answers aren’t saved yet. Retrying…" });
-      }
-    })();
-    inFlight.current = run;
-    await run;
-    inFlight.current = null;
-    if (dirty.current.size && !closing.current && !pausedRef.current) timer.current = setTimeout(() => void flush(), ok ? AUTOSAVE_DELAY_MS : RETRY_MS);
-    return ok;
-  }
+  /** A save the server refused: the attempt ended, was locked or paused (other refusals stay unsaved and are retried). */
+  refused.current = (message: string) => {
+    if (TERMINATED_ERROR.test(message)) enterTerminated();
+    else if (LOCKED_ERROR.test(message)) enterLocked();
+    else if (CLOSED_ERROR.test(message)) closed(message);
+    else if (PAUSED_ERROR.test(message)) enterPause();
+  };
+
+  // Answers changed in this browser but not yet confirmed by the server before a refresh, crash or
+  // lost connection: restored on screen and saved now (only those newer than the server's copy).
+  useEffect(() => {
+    // Read from browser storage once mounted (the server render can't see it).
+    const t = setTimeout(() => {
+      const restored = sync.recover();
+      if (!restored.length) return;
+      setDrafts((prev) => ({ ...prev, ...Object.fromEntries(restored.map((r) => [r.id, r.draft])) }));
+      toast.info("Unsaved answers restored", `${restored.length} answer${restored.length === 1 ? "" : "s"} from before the page reloaded ${restored.length === 1 ? "is" : "are"} being saved now.`);
+    }, 0);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per attempt
+  }, [sync]);
 
   // The attempt's clock from the server: picks up a pause or resume by the administrator (and a
   // closed attempt) without a reload, and keeps the countdown aligned with the server.
@@ -282,21 +280,20 @@ export function ExamScreen({ view }: { view: AttemptView }) {
     let t: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
-        const result = await attemptClockAction(attempt.id);
+        const result = await fetchClock();
         if (stopped || closing.current) return;
         if (result.ok) {
-          const clock = result.data!;
+          const clock = result.data;
           if (clock.status === "TERMINATED") return enterTerminated(clock.terminatedBy);
           if (clock.locked && !lockedRef.current) enterLocked(clock.lockedBy);
           if (clock.status !== "IN_PROGRESS") return closed("Your attempt has been submitted.");
           if (clock.paused) enterPause(clock.remainingSeconds);
           else {
-            const resumed = pausedRef.current;
             pausedRef.current = false;
             deadline.current = Date.now() + clock.remainingSeconds * 1000;
             setRemaining(clock.remainingSeconds);
             setPaused(false);
-            if (resumed && dirty.current.size) void flush();
+            sync.resume();
           }
         }
       } catch {
@@ -312,71 +309,86 @@ export function ExamScreen({ view }: { view: AttemptView }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one poller per attempt
   }, [attempt.id]);
 
-  useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
+  useEffect(() => () => sync.suspend(), [sync]);
 
   // Warn before leaving the page with unsaved answers.
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
-      if (dirty.current.size) e.preventDefault();
+      if (sync.hasUnsaved()) e.preventDefault();
     };
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
-  }, []);
+  }, [sync]);
 
   const edit = (id: string, patch: Partial<Draft>) => {
-    setDrafts((prev) => ({ ...prev, [id]: { ...(prev[id] ?? EMPTY), ...patch } }));
-    seq.current[id] = (seq.current[id] ?? 0) + 1;
-    dirty.current.add(id);
-    setSaveState({ kind: "pending" });
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => void flush(), AUTOSAVE_DELAY_MS);
+    const next = { ...(sync.draft(id) ?? EMPTY), ...patch };
+    // "Attempt any / up to / exactly N": answering another item beyond N is refused here, as the
+    // server would refuse the save. Changing or clearing an answer is always allowed.
+    const it = items.find((x) => x.q.assessmentQuestionId === id);
+    if (it && !isAnswered(it.q, sync.draft(id), fileCount(id)) && isAnswered(it.q, next, fileCount(id))) {
+      const sec = sections.find((s) => s.id === it.sectionId);
+      const limit = sec ? sectionAnswerLimit(sec.attemptRule, sec.attemptCount) : null;
+      if (sec && limit != null) {
+        const answered = answeredItemsIn(sec.id, (qid) => sync.draft(qid));
+        if (!answered.has(it.group?.id ?? id) && answered.size >= limit) {
+          toast.error("Section limit reached", sectionLimitMessage(sec.title, limit));
+          return;
+        }
+      }
+    }
+    setDrafts((prev) => ({ ...prev, [id]: next }));
+    sync.edit(id, next);
   };
 
   const goTo = (i: number) => {
     if (i < 0 || i >= items.length) return;
     setIndex(i);
     setVisited((v) => new Set(v).add(items[i].q.assessmentQuestionId));
-    if (dirty.current.size) void flush();
+    if (sync.hasUnsaved()) void sync.flush();
   };
 
+  /**
+   * Submit — by the learner or automatically when the countdown ends; both share one request. Every
+   * unsaved change goes with it; a lost response or a dropped connection is retried, and a retry of a
+   * submit that already went through returns its outcome (the server's submit is idempotent).
+   */
   async function submit(auto = false) {
-    if (submitting || closing.current) return;
+    if (closing.current) return;
     setSubmitting(true);
-    if (timer.current) clearTimeout(timer.current);
-    if (inFlight.current) await inFlight.current;
-    try {
-      const result = await submitAttemptAction(attempt.id, pending());
-      if (!result.ok) {
-        setSubmitting(false);
-        if (TERMINATED_ERROR.test(result.error)) {
-          enterTerminated();
-          return;
-        }
-        if (LOCKED_ERROR.test(result.error)) {
-          enterLocked();
-          return;
-        }
-        if (PAUSED_ERROR.test(result.error)) {
-          setConfirmSubmit(false);
-          enterPause();
-          return;
-        }
-        toast.error("Couldn’t submit", result.error);
-        return;
-      }
-      dirty.current.clear();
+    const outcome = await sync.submit();
+    if (closing.current) return; // the other caller (manual / automatic) already handled it
+    if (outcome.kind === "submitted") {
       closing.current = true;
       setConfirmSubmit(false);
       leaveFullscreen();
       stopCamera();
       stopScreen();
-      if (result.data!.lateAnswersIgnored || auto) toast.info("Time is up", "Your saved answers were submitted automatically.");
-      else toast.success("Assessment submitted", `${result.data!.savedResponses} answers saved.`);
+      const r = outcome.data;
+      if (r.lateAnswersIgnored) toast.info("Time is up", "Your answers saved before the deadline were submitted. Changes made after time ran out couldn’t be saved.");
+      else if (r.status === "AUTO_SUBMITTED" || auto) toast.info("Time is up", "Your saved answers were submitted automatically.");
+      else toast.success(r.alreadySubmitted ? "Assessment already submitted" : "Assessment submitted", `${r.savedResponses} answers saved.`);
       router.refresh();
-    } catch {
-      setSubmitting(false);
-      toast.error("Couldn’t submit", "Check your connection and try again. Your saved answers are safe.");
+      return;
     }
+    setSubmitting(false);
+    if (outcome.kind === "refused") {
+      if (TERMINATED_ERROR.test(outcome.error)) return enterTerminated();
+      if (LOCKED_ERROR.test(outcome.error)) return enterLocked();
+      if (CLOSED_ERROR.test(outcome.error)) return closed(outcome.error);
+      if (PAUSED_ERROR.test(outcome.error)) {
+        setConfirmSubmit(false);
+        return enterPause();
+      }
+      toast.error("Couldn’t submit", outcome.error);
+      return;
+    }
+    // No answer from the server after several tries: did it go through? The clock knows.
+    const clock = await fetchClock().catch(() => null);
+    if (clock?.ok && clock.data.status !== "IN_PROGRESS") {
+      if (clock.data.status === "TERMINATED") return enterTerminated(clock.data.terminatedBy);
+      return closed("Your attempt has been submitted.");
+    }
+    toast.error("Couldn’t submit", "We couldn’t reach the server. Your answers are kept on this device — check your connection and submit again.");
   }
 
   // Focus monitoring: the browser only reports that the learner left the exam (one incident per
@@ -763,6 +775,12 @@ export function ExamScreen({ view }: { view: AttemptView }) {
     if (r !== "ok") setFullscreenError(r === "unsupported" ? FULLSCREEN_UNSUPPORTED : FULLSCREEN_DENIED);
   }
 
+  // Close to the deadline every change is saved at once: answers count only if they reach the server
+  // before time is up, so the autosave delay mustn't hold the last ones back.
+  useEffect(() => {
+    sync.setUrgent(deadline.current !== null && remaining > 0 && remaining <= SYNC.URGENT_SECONDS);
+  }, [remaining, sync]);
+
   // Time up: hand everything to the server, which closes the attempt with what was saved in time.
   useEffect(() => {
     if (deadline.current !== null && remaining === 0 && !closing.current && !pausedRef.current) void submit(true);
@@ -776,6 +794,12 @@ export function ExamScreen({ view }: { view: AttemptView }) {
   const id = current.q.assessmentQuestionId;
   const d = drafts[id] ?? EMPTY;
   const section = sections.find((s) => s.id === current.sectionId)!;
+  const sectionLimit = sectionAnswerLimit(section.attemptRule, section.attemptCount);
+  // "Attempt exactly N" sections with fewer than N answers: noted (not blocked) before submitting.
+  const shortSections = sections
+    .filter((s) => s.attemptRule === "EXACTLY_N" && s.attemptCount != null)
+    .map((s) => ({ title: s.title, required: s.attemptCount!, answered: answeredItemsIn(s.id).size }))
+    .filter((s) => s.answered < s.required);
   const multi = current.q.type === "MCQ_MULTI";
   const answeredCount = items.filter((it) => isAnswered(it.q, drafts[it.q.assessmentQuestionId], fileCount(it.q.assessmentQuestionId))).length;
   const missingFiles = items.filter((it) => it.q.response?.fileRequired && it.q.response.type !== "TEXT" && fileCount(it.q.assessmentQuestionId) === 0);
@@ -794,7 +818,7 @@ export function ExamScreen({ view }: { view: AttemptView }) {
       {terminated ? (
         <TerminatedScreen assessmentId={view.assessment.id} by={terminated} />
       ) : paused ? (
-        <PausedScreen remaining={`${mm}:${ss}`} allSaved={!dirty.current.size} />
+        <PausedScreen remaining={`${mm}:${ss}`} allSaved={!sync.hasUnsaved()} />
       ) : locked ? (
         <LockedScreen assessmentId={view.assessment.id} by={lockedBy} />
       ) : null}
@@ -871,7 +895,10 @@ export function ExamScreen({ view }: { view: AttemptView }) {
           <div className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3">
             <div>
               <p className="text-sm font-semibold">{section.title}</p>
-              <p className="text-xs text-muted-foreground">{attemptRuleText(section.attemptRule as SectionAttemptRule, section.attemptCount, section.items.length)}</p>
+              <p className="text-xs text-muted-foreground">
+                {attemptRuleText(section.attemptRule as SectionAttemptRule, section.attemptCount, section.items.length)}
+                {sectionLimit != null ? ` · ${answeredItemsIn(section.id).size} of ${sectionLimit} answered` : ""}
+              </p>
             </div>
             <span className="text-xs text-muted-foreground">
               Question {index + 1} of {items.length}
@@ -1079,6 +1106,11 @@ export function ExamScreen({ view }: { view: AttemptView }) {
               </tbody>
             </table>
           </div>
+          {shortSections.map((s) => (
+            <p key={s.title} className="flex items-center gap-2 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-200 ring-inset" role="note">
+              <AlertTriangle className="size-4 shrink-0" /> “{s.title}” asks you to attempt exactly {s.required}; you have answered {s.answered}.
+            </p>
+          ))}
           {missingFiles.length ? (
             <p className="flex items-center gap-2 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-200 ring-inset" role="alert">
               <AlertTriangle className="size-4 shrink-0" /> Upload the required file for {missingFiles.map((it) => `Q${it.q.number}`).join(", ")} before submitting.

@@ -220,7 +220,8 @@ describe("candidate result and detailed evaluation (PDF)", () => {
     expect(Buffer.from(bytes.slice(0, 5)).toString()).toBe("%PDF-");
     const parsed = await PDFDocument.load(bytes);
     expect(parsed.getTitle()).toBe("Candidate Result");
-    const text = pdfText(bytes);
+    // Table cells wrap long text across lines: compare with whitespace normalised.
+    const text = pdfText(bytes).replace(/\s+/g, " ");
     for (const t of ["Accredian", "Candidate Result", "Asha Rao", "Churn Exam", "Batch X", "Submitted", "30 min 0 s", "Maximum marks", "13", "Marks obtained", "11", "84.62%", "Pass (passing marks 6)", "Evaluated", "Partially correct", "Correct", "Strong feature set; add a validation plan.", "Page 1 of"]) {
       expect(text, t).toContain(t);
     }
@@ -232,7 +233,7 @@ describe("candidate result and detailed evaluation (PDF)", () => {
     const dBytes = new Uint8Array(await detailed.arrayBuffer());
     dump("evaluation-report.pdf", dBytes);
     const doc = await PDFDocument.load(dBytes);
-    const dText = pdfText(dBytes);
+    const dText = pdfText(dBytes).replace(/\s+/g, " ");
     for (const t of [
       "Detailed Evaluation Report",
       "Question 1",

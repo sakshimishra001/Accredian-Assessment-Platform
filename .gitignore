@@ -49,3 +49,9 @@ postgres.log
 
 # self-hosted MediaPipe runtime + model, copied by scripts/copy-mediapipe-assets.mjs (postinstall / prebuild)
 /public/vendor/mediapipe/
+
+# Load-test settings (LOADTEST password, base URL, storage keys for cleanup) — never committed
+.env.loadtest
+
+# Compiled production scripts (npm run build:scripts)
+/dist/

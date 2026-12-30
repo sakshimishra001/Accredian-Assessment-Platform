@@ -3,14 +3,16 @@ import { DomainError, ValidationError } from "@/lib/errors";
 import { FILE_TYPES } from "@/lib/files/types";
 import { getCurrentUser } from "../auth/current-user";
 import type { SessionUser } from "../auth/session";
+import { DATABASE_BUSY_MESSAGE, isDatabaseBusy } from "../db-busy";
 import { env } from "../env";
+import { RateLimitedError } from "../security/request-limits";
 
 /*
  * Shared plumbing for the file route handlers: authentication, multipart parsing, error → status
  * mapping and safe download headers. Authorisation itself lives in the file service.
  */
 
-const STATUS: Record<DomainError["code"], number> = { VALIDATION: 400, FORBIDDEN: 403, NOT_FOUND: 404, CONFLICT: 409 };
+const STATUS: Record<DomainError["code"], number> = { VALIDATION: 400, FORBIDDEN: 403, NOT_FOUND: 404, CONFLICT: 409, UNAVAILABLE: 503 };
 
 /** A refusal with a specific HTTP status (413 too large, 403 cross-site, 415 wrong content type). */
 export class HttpError extends Error {
@@ -24,8 +26,14 @@ export class HttpError extends Error {
 
 /** JSON error body in the same shape as ActionResult failures. */
 export function errorResponse(err: unknown) {
+  if (err instanceof RateLimitedError) return Response.json({ ok: false, error: err.message }, { status: 429, headers: { "Retry-After": String(err.retryAfterSeconds) } });
   if (err instanceof HttpError) return Response.json({ ok: false, error: err.message }, { status: err.status });
   if (err instanceof DomainError) return Response.json({ ok: false, error: err.message, fieldErrors: err.fieldErrors }, { status: STATUS[err.code] });
+  if (isDatabaseBusy(err)) {
+    // Nothing was written; the client retries 5xx responses with backoff (exam autosave and submit).
+    console.warn(JSON.stringify({ evt: "db.busy", code: (err as { code: string }).code }));
+    return Response.json({ ok: false, error: DATABASE_BUSY_MESSAGE }, { status: 503, headers: { "Retry-After": "2" } });
+  }
   console.error(err);
   return Response.json({ ok: false, error: "Something went wrong. Please try again." }, { status: 500 });
 }
@@ -106,6 +114,18 @@ export async function readUpload(request: Request, maxFileBytes: number) {
     return typeof v === "string" && v.trim() ? v.trim() : undefined;
   };
   return { upload: { name: file.name, data: Buffer.from(await file.arrayBuffer()) }, field };
+}
+
+/** A small JSON body (direct-upload tickets and completions), capped before it is parsed. */
+export async function readJson(request: Request, maxBytes = 16 * 1024): Promise<unknown> {
+  const contentType = request.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().startsWith("application/json")) throw new HttpError(415, "Send JSON.");
+  const body = await readBodyLimited(request, maxBytes);
+  try {
+    return JSON.parse(body.toString("utf8"));
+  } catch {
+    throw new ValidationError("The request is not valid JSON.");
+  }
 }
 
 /**

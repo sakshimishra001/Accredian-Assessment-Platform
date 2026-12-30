@@ -154,11 +154,14 @@ describe("sessions", () => {
     await expect(validateSessionToken(b.token)).resolves.toBeNull();
   });
 
-  it("rejects a learner session that wasn't opened with an exam credential", async () => {
+  it("accepts a learner session opened with their own password, unscoped to any one assessment", async () => {
     const learner = await createUser({ role: Role.LEARNER });
-    const { token } = await createSession(learner.id);
+    const { token } = await createSession(learner.id, {}, { kind: "learner" });
 
-    await expect(validateSessionToken(token)).resolves.toBeNull();
+    const user = await validateSessionToken(token);
+    expect(user).toMatchObject({ id: learner.id, role: Role.LEARNER });
+    expect(user?.assessmentId).toBeUndefined();
+    expect(user?.examCredentialId).toBeUndefined();
   });
 
   it("scopes a learner session to the credential's assessment and ends it when the credential is revoked", async () => {

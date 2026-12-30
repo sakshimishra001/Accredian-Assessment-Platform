@@ -8,7 +8,7 @@ import { LibraryView } from "./library-view";
 
 export const metadata: Metadata = { title: "Import Questions" };
 
-/** The question paper library, from PostgreSQL (admin only). */
+/** The question paper library, from the database (admin only). */
 export default async function ImportQuestionsPage() {
   const actor = await requireRole(Role.ADMIN);
   const [papers, courses] = await Promise.all([listQuestionPapers(actor), listCourses(actor)]);

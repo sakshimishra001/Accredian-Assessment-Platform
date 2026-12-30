@@ -526,7 +526,7 @@ describe("email outbox", () => {
   it("the request only queues emails; the worker delivers them afterwards and records the outcome", async () => {
     const { admin, a } = await assessmentWithAssignmentEmail(3);
     const send = vi.spyOn(mail, "send");
-    expect(await dispatchAssessmentEvent(a.id, "ASSIGNMENT", admin.id)).toEqual({ queued: 3 });
+    expect(await dispatchAssessmentEvent(a.id, "ASSIGNMENT", admin.id)).toEqual({ queued: 3, duplicates: 0 });
     expect(send).not.toHaveBeenCalled();
     const queued = await db.communicationLog.findMany();
     expect(queued.map((r) => r.status)).toEqual(["PENDING", "PENDING", "PENDING"]);
@@ -567,7 +567,10 @@ describe("email outbox", () => {
     const { admin, a } = await assessmentWithAssignmentEmail(6);
     await dispatchAssessmentEvent(a.id, "ASSIGNMENT", admin.id);
     const runs = await Promise.all([deliverPendingEmails({ limit: 4 }), deliverPendingEmails({ limit: 4 }), deliverPendingEmails({ limit: 4 })]);
-    expect(runs.reduce((n, r) => n + r.claimed, 0)).toBe(6);
+    // Under concurrency a row can be skipped by every worker in one round (SKIP LOCKED); it stays
+    // PENDING and the next pass sends it. What must hold: each email is sent exactly once.
+    const drain = await deliverPendingEmails();
+    expect(runs.reduce((n, r) => n + r.claimed, 0) + drain.claimed).toBe(6);
     expect(mail.messages).toHaveLength(6);
     expect(new Set(mail.messages.map((m) => m.to)).size).toBe(6);
 

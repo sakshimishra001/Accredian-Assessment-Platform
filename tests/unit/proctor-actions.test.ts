@@ -1,9 +1,10 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
  * Proctor dashboard, phase 3: manual lock and terminate. The real services run against an in-memory
  * stand-in for the database whose reads and conditional updates apply their where-clauses, so a
- * scoping or authorization mistake fails here. (Against PostgreSQL: tests/integration/proctor-actions.test.ts.)
+ * scoping or authorization mistake fails here. (Against the MySQL test database: tests/integration/proctor-actions.test.ts.)
  */
 
 const NOW = new Date("2026-10-22T10:00:00Z");
@@ -42,13 +43,13 @@ const fakeDb = {
       return { count: hits.length };
     },
   },
-  auditLog: { create: async ({ data }: { data: Record<string, unknown> }) => void audits.push(data) },
+  auditLog: { createMany: async ({ data }: { data: Record<string, unknown>[] }) => void audits.push(...data) },
   $transaction: async <T,>(fn: (tx: unknown) => Promise<T>) => fn(fakeDb),
 };
 
 vi.mock("@/server/db", () => ({ db: fakeDb }));
 vi.mock("@/server/services/attempts", async (importOriginal) => ({ ...(await importOriginal<object>()), closeExpiredAttempts: async () => 0 }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 
 const { lockAttempt } = await import("@/server/services/attempt-lock");
 const { terminateAttempt, terminateAllActiveAttempts } = await import("@/server/services/attempt-termination");

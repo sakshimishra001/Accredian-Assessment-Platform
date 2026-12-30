@@ -19,16 +19,47 @@ let loading: Promise<FaceDetector> | null = null;
 /** MediaPipe needs strictly increasing timestamps per detector (one detector serves the page). */
 let lastTimestamp = 0;
 
+/**
+ * MediaPipe's WASM runtime writes its log output (stderr) to console.error, including purely
+ * informational lines such as "INFO: Created TensorFlow Lite XNNPACK delegate for CPU." on the first
+ * detectForVideo call. The Next.js dev overlay reports every console.error as an error at that call.
+ * True for those informational lines only (TFLite "INFO: …", glog "I1230 12:00:00…"); warnings and
+ * errors are not matched.
+ */
+export function isMediaPipeInfoLog(args: readonly unknown[]): boolean {
+  return typeof args[0] === "string" && /^(INFO: |I\d{4} \d)/.test(args[0]);
+}
+
+/**
+ * Run `load` with console.error wrapped so that MediaPipe's informational lines go to console.info.
+ * The WASM loader binds console.error once, when its script runs during createFromOptions, so the
+ * wrapper must be in place then; it is removed as soon as loading settles (MediaPipe keeps its own
+ * bound copy). Everything else passes through to the original console.error unchanged.
+ */
+async function withMediaPipeInfoLogsAsInfo<T>(load: () => Promise<T>): Promise<T> {
+  const original = console.error;
+  const wrapper = (...args: unknown[]) => (isMediaPipeInfoLog(args) ? console.info(...args) : original.apply(console, args));
+  console.error = wrapper;
+  try {
+    return await load();
+  } finally {
+    // Only undo our own wrapper (leave any later patch alone).
+    if (console.error === wrapper) console.error = original;
+  }
+}
+
 /** Load the detector once per page (runtime ~3.6 MB compressed + 230 KB model, then cached by the browser). */
 export function loadFaceDetector(): Promise<FaceDetector> {
   loading ??= (async () => {
     const { FaceDetector, FilesetResolver } = await import("@mediapipe/tasks-vision");
     const fileset = await FilesetResolver.forVisionTasks(FACE_WASM_PATH);
-    return FaceDetector.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: FACE_MODEL_PATH, delegate: "CPU" },
-      runningMode: "VIDEO",
-      minDetectionConfidence: DETECTOR_MIN_CONFIDENCE,
-    });
+    return withMediaPipeInfoLogsAsInfo(() =>
+      FaceDetector.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: FACE_MODEL_PATH, delegate: "CPU" },
+        runningMode: "VIDEO",
+        minDetectionConfidence: DETECTOR_MIN_CONFIDENCE,
+      }),
+    );
   })();
   // A failed load can be retried (e.g. after a network hiccup before the exam).
   loading.catch(() => {

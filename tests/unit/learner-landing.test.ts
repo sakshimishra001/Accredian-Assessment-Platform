@@ -9,7 +9,7 @@ import { learnerLoginSchema } from "@/lib/validation/learner";
 
 /*
  * Learner sign-in and landing: the rules that need no database. (The same rules run against
- * PostgreSQL in tests/integration/learner-password.test.ts.)
+ * the MySQL test database in tests/integration/learner-password.test.ts.)
  */
 
 const NOW = new Date("2026-10-18T10:00:00Z");

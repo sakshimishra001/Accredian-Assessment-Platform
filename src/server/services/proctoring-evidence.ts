@@ -4,6 +4,7 @@ import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
 import { effectiveProctoring } from "@/lib/proctoring/config";
 import { EVIDENCE_MAX_BYTES, EVIDENCE_MAX_PER_ATTEMPT, EVIDENCE_MIN_GAP_MS, looksLikeJpeg, type EvidenceType } from "@/lib/proctoring/evidence";
 import type { SessionUser } from "../auth/session";
+import { AuditAction, recordAudit } from "../audit";
 import { db } from "../db";
 import { emitMonitoringEvent } from "../realtime/publish";
 import { evidenceStorage, evidenceStorageFor, newEvidenceKey } from "../storage";
@@ -16,7 +17,7 @@ import { findOwnRunningAttempt } from "./running-attempt";
  *
  * Writing — the learner, for their own running attempt only, and only when that kind of evidence is
  * switched on for the assessment. The image goes to private object storage under a server-generated
- * key (proctoring/assessment/<id>/attempt/<id>/<camera|screen>/<uuid>.jpg); PostgreSQL keeps only
+ * key (proctoring/assessment/<id>/attempt/<id>/<camera|screen>/<uuid>.jpg); the database keeps only
  * metadata (never the image, never the learner's name or email). The server's clock is the capture
  * time. At most one snapshot per type per minute and a fixed number per attempt are accepted, so
  * storage can't be flooded. Nothing here locks the attempt row: it can never hold up autosave,
@@ -27,9 +28,12 @@ import { findOwnRunningAttempt } from "./running-attempt";
  * guessed id is "not found". The image itself is served only after that check, by a signed URL valid
  * for a minute (Supabase) or by the app (other drivers). Learners can't read evidence.
  *
- * Retention: evidence is kept until deleted; nothing deletes it automatically yet. Rows can't be
- * removed by deleting an attempt / assessment (Restrict), so a future retention job deletes the
- * stored object first, then the row.
+ * Retention (WP7): snapshots are deleted EVIDENCE_RETENTION_HOURS (default 24) after their attempt
+ * ended (submitted, auto-submitted or terminated) by purgeExpiredEvidence, run every 15 minutes by the
+ * job worker (jobs/handlers/proctoring-evidence-purge.ts). The stored object goes first, then the
+ * row, so an image is never left without a row pointing at it. Only images are deleted; violation
+ * events, focus/fullscreen logs and proctor notes are kept (agreed scope). Rows can't be removed by
+ * deleting an attempt / assessment (Restrict).
  */
 
 /** How long a signed evidence URL is valid. */
@@ -127,6 +131,82 @@ export async function evidenceImage(actor: SessionUser, assessmentId: string, at
   const row = await db.proctoringEvidence.findFirst({ where: { id: evidenceId, attemptId, assessmentId }, select: { storagePath: true, storageDriver: true } });
   if (!row) throw new NotFoundError("Evidence not found.");
   const store = evidenceStorageFor(row.storageDriver);
-  if (store.signedUrl) return { url: await store.signedUrl(row.storagePath, EVIDENCE_URL_SECONDS) };
+  // The URL serves the snapshot as an inline JPEG, whatever metadata the object was stored with.
+  if (store.signedUrl) return { url: await store.signedUrl(row.storagePath, EVIDENCE_URL_SECONDS, { contentType: "image/jpeg", disposition: "inline" }) };
   return { data: await store.get(row.storagePath) };
+}
+
+// ---------------------------------------------------------------------------
+// Retention: delete snapshots EVIDENCE_RETENTION_HOURS after the attempt ended (WP7)
+// ---------------------------------------------------------------------------
+
+/** Rows read per batch. */
+export const EVIDENCE_PURGE_BATCH = 200;
+
+export interface PurgeResult {
+  /** Snapshots whose image and row were deleted. */
+  deleted: number;
+  /** Snapshots whose image couldn't be deleted (kept, retried by the next run). */
+  failed: number;
+  /** The run stopped early (asked to stop); the next run continues. */
+  stoppedEarly: boolean;
+}
+
+/**
+ * Delete every snapshot of an attempt that ended at least `retentionHours` before `now`: the stored
+ * image first, then its row. Idempotent: deleting an already-missing image is not an error, and a row
+ * another run removed meanwhile is simply not counted. An image that can't be deleted (storage error,
+ * driver not configured here) keeps its row and is retried by the next run; it is never skipped
+ * silently. `shouldStop` is checked between snapshots (worker shutdown). Writes one audit entry with
+ * counts only (no names, keys or images) when anything was deleted or failed.
+ */
+export async function purgeExpiredEvidence(now: Date, retentionHours: number, options: { batchSize?: number; shouldStop?: () => boolean; log?: (entry: Record<string, unknown>) => void } = {}): Promise<PurgeResult> {
+  const cutoff = new Date(now.getTime() - retentionHours * 3_600_000);
+  const batchSize = options.batchSize ?? EVIDENCE_PURGE_BATCH;
+  const log = options.log ?? ((entry) => console.warn(JSON.stringify(entry)));
+  const result: PurgeResult = { deleted: 0, failed: 0, stoppedEarly: false };
+  // Snapshots that failed this run are not read again in it (they would be found first every time).
+  const failedIds: string[] = [];
+
+  for (;;) {
+    const batch = await db.proctoringEvidence.findMany({
+      where: {
+        attempt: { OR: [{ submittedAt: { lte: cutoff } }, { terminatedAt: { lte: cutoff } }] },
+        ...(failedIds.length ? { id: { notIn: failedIds } } : {}),
+      },
+      select: { id: true, storagePath: true, storageDriver: true },
+      orderBy: { capturedAt: "asc" },
+      take: batchSize,
+    });
+    if (batch.length === 0) break;
+    for (const item of batch) {
+      if (options.shouldStop?.()) {
+        result.stoppedEarly = true;
+        break;
+      }
+      try {
+        await evidenceStorageFor(item.storageDriver).delete(item.storagePath);
+      } catch (err) {
+        result.failed++;
+        failedIds.push(item.id);
+        // Ids and driver only: never the storage key's content or credentials.
+        log({ evt: "proctoring.evidence_purge_failed", evidenceId: item.id, driver: item.storageDriver, error: err instanceof Error ? err.name : "unknown" });
+        continue;
+      }
+      const { count } = await db.proctoringEvidence.deleteMany({ where: { id: item.id } });
+      result.deleted += count;
+    }
+    if (result.stoppedEarly || batch.length < batchSize) break;
+  }
+
+  if (result.deleted > 0 || result.failed > 0) {
+    await recordAudit({
+      actorId: null,
+      action: AuditAction.PROCTORING_EVIDENCE_PURGED,
+      entityType: "ProctoringEvidence",
+      entityId: undefined,
+      metadata: { deleted: result.deleted, failed: result.failed, retentionHours, endedBefore: cutoff.toISOString(), stoppedEarly: result.stoppedEarly },
+    });
+  }
+  return result;
 }

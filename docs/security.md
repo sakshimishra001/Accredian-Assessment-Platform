@@ -14,9 +14,10 @@ value), unless all of these are set explicitly:
 | `APP_URL` | Required; `https://`, not localhost. |
 | `STORAGE_DRIVER` | Required; `local` (the in-memory driver is for tests only). |
 | `STORAGE_LOCAL_DIR` | Required with `local`; an absolute path, outside synced folders. |
-| `EMAIL_PROVIDER` | Required; `outbox` (records emails, sends nothing — no email service is connected yet). `test` is refused. |
-| `MALWARE_SCANNER` | Required; `none` until a scanning engine is connected (see below). `test` is refused. |
+| `EMAIL_PROVIDER` | Required; `smtp` for production (Google Workspace SMTP relay; `SMTP_*` settings). `outbox` records emails and sends nothing. `test` is refused. |
+| `MALWARE_SCANNER` | Required; `clamav` for production (see below). `none` stores uploads unscanned; `test` is refused. |
 | `TRUST_PROXY` | Required; `true` only behind a reverse proxy that sets `X-Forwarded-For` itself. |
+| `TRUST_PROXY_HOPS` | Default 1. The client IP is the `X-Forwarded-For` entry this many positions from the right; client-supplied entries to its left are ignored (forged headers can't bypass per-IP sign-in throttling or falsify audit IPs). |
 
 Development and tests keep local defaults (`.env.example` documents every setting).
 
@@ -48,7 +49,7 @@ doesn't contain "dev", "local" or "test" (`scripts/db-guard.ts`; one-off overrid
 | Staff | 30 minutes (`STAFF_SESSION_IDLE_MINUTES`) | 12 hours (`STAFF_SESSION_MAX_HOURS`) |
 | Learner (exam) | 2 hours (`LEARNER_SESSION_IDLE_MINUTES`) | 12 hours (`LEARNER_SESSION_MAX_HOURS`) |
 
-Every request re-validates the session in PostgreSQL: account active, within both limits and, for
+Every request re-validates the session in the database: account active, within both limits and, for
 learners, the exam password still active **and usable now** — inside its validity window, inside the
 results-only period, or while the learner still has an attempt running. Disabling an account, revoking
 a credential or resetting a password ends sessions immediately. In production the cookie is
@@ -82,10 +83,17 @@ it at once.
 
 ### Malware scanning — required before production use
 
-No scanning engine is connected. With `MALWARE_SCANNER=none` every stored file is recorded as
-`NOT_SCANNED` (never as clean). Production needs a real engine (e.g. ClamAV via `clamd`, or a cloud
-scanning API) implemented as a `MalwareScanner` in `src/server/files/scan.ts` and selected with
-`MALWARE_SCANNER`. Infected uploads are then refused before anything is stored, and audited.
+`MALWARE_SCANNER=clamav` scans every upload (proxied and direct) with ClamAV through `clamd`'s
+INSTREAM command over TCP (`src/server/files/clamav.ts`, settings `CLAMD_HOST`, `CLAMD_PORT`,
+`CLAMD_CONNECT_TIMEOUT_MS`, `CLAMD_SCAN_TIMEOUT_MS`).
+- Infected: refused before anything is stored, and audited (`FILE_REJECTED` with the signature).
+- Clean: stored and recorded as `CLEAN` with `scannedBy = "clamav"`.
+- Scanner unavailable (down, timeout, size limit, error reply): **the upload is refused** with "try
+  again in a few minutes" (HTTP 503), logged as `malware_scan.unavailable`. Nothing unscanned is
+  stored while scanning is on. This is the agreed outage rule.
+
+With `MALWARE_SCANNER=none` every stored file is recorded as `NOT_SCANNED` (never as clean).
+Production must use `clamav`.
 
 ## Email
 
@@ -102,11 +110,63 @@ failure is retried with backoff (1, 2, 4, 8 minutes … up to 5 attempts) and th
 abandoned by a crashed worker is taken over after 5 minutes. With `EMAIL_PROVIDER=outbox` nothing is
 sent and rows end as "Not delivered".
 
+With `EMAIL_PROVIDER=smtp` (`src/server/email/smtp.ts`) every email is sent From `SMTP_FROM`; the
+template's display name is kept and its own address becomes Reply-To. STARTTLS is required (TLS 1.2+,
+certificate verified; no plaintext fallback). A 4xx reply, a network/TLS failure, a timeout or an
+authentication failure is retried; a 5xx refusal (e.g. unknown recipient) is `FAILED` at once. The
+SMTP password is never logged or stored; stored errors hold the relay's reply text only.
+
+## Proctoring privacy (WP7)
+
+- **Consent:** before a proctored exam (any assessment with proctoring on) starts, the learner reads
+  the privacy notice (`src/lib/proctoring/privacy-notice.ts`, also public at `/privacy`) and ticks
+  "I agree". The server refuses to start a proctored attempt without agreement to the **current**
+  notice version, and records the agreement (`proctoring_consents`: learner, assessment, attempt,
+  notice version, time, IP address, browser) in the same transaction that creates the attempt. A
+  learner who declines cannot take that exam and is told to contact their exam coordinator.
+  Resuming a running attempt needs no new agreement.
+- **Notice text:** a draft written from what the platform collects; **legal must approve or replace
+  it** before real learners. Publishing new text means changing `PROCTORING_NOTICE_VERSION` too.
+- **Retention:** camera and screen snapshots are deleted `EVIDENCE_RETENTION_HOURS` (24) after the
+  attempt ended (submitted, auto-submitted or terminated), by the job worker every 15 minutes; each
+  run that deletes anything writes an audit entry with counts only (`proctoring.evidence_purged`).
+  Violation events, focus/fullscreen/clipboard records and proctor notes are **kept** with the exam
+  record (decided 28 Dec 2026). Consent records are kept as long as the attempt.
+- **Data requests** (access, correction, deletion): manual, by runbook:
+  `docs/operations/DATA-REQUESTS.md`.
+
+## Request limits (P1 item 14)
+
+Per user, shared across instances when `REDIS_DRIVER=upstash` (`src/server/security/request-limits.ts`).
+Over the allowance the answer is **429** with `Retry-After`; nothing is done. The exam client retries
+429 with backoff, so a limited autosave or submit is delayed, never lost. If the limiter's store fails,
+requests are allowed.
+
+| Kind | Endpoints | Allowance | Lock (doubling, cap) |
+|---|---|---|---|
+| autosave | `POST /api/attempts/:id/responses` | 600 / 5 min (2 per second) | 5 s, 1 min |
+| submit | `POST /api/attempts/:id/submit` | 30 / 5 min | 10 s, 1 min |
+| upload | answer files, materials, direct-upload tickets and completion | 120 / 10 min | 30 s, 5 min |
+| download | `GET /api/files/:id`, proctor evidence images | 300 / 5 min | 10 s, 2 min |
+| report | CSV/PDF report downloads | 30 / 5 min | 30 s, 5 min |
+
+Log line: `request.rate_limited` (kind and wait; no user id). Sign-in has its own throttle (above).
+Network-level limits (Cloud Armor) can be added in front of the service as well.
+
+## Error reporting (P1 item 11)
+
+Unexpected server errors (rendering, route handlers, server actions) are written as one JSON line in
+Google Cloud Error Reporting's format (`src/server/observability/error-report.ts`, hooked in through
+`onRequestError` in `src/instrumentation.ts`). On Cloud Run they appear in Error Reporting, grouped,
+with notifications configurable there. Only the method, the path **without** its query string and the
+route are included (never headers, cookies, bodies or query values). Expected refusals (validation,
+not found, forbidden, conflict, unavailable) and redirects are not reported.
+
 ## Audit log
 
 Recorded (never passwords, exam passwords, set-password links or file contents): sign-in success,
 failure and throttling; logout; staff account creation, password links issued, passwords set, account
-enable/disable; exam credential issue/revoke; assessment publication and status changes; results
+enable/disable; exam credential issue/revoke; proctoring snapshot deletion (counts); assessment publication and status changes; results
 publication; evaluation save/finalise/reopen; file upload, removal, deletion, malware rejection and
 access; result views (file and result views at most once per user and item every 10 minutes per
 server process).

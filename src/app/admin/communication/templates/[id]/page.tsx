@@ -8,7 +8,7 @@ import { TemplateEditor } from "./template-editor";
 
 export const metadata: Metadata = { title: "Communication template" };
 
-/** Edit a communication template from PostgreSQL ("new" creates one). */
+/** Edit a communication template from the database ("new" creates one). */
 export default async function TemplatePage({ params }: PageProps<"/admin/communication/templates/[id]">) {
   const actor = await requireRole(Role.ADMIN);
   const { id } = await params;

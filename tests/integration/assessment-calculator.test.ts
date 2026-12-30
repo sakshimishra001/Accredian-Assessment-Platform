@@ -9,7 +9,7 @@ import { assignBatchToAssessment } from "@/server/services/candidates";
 import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase } from "./helpers";
 
-/* The calculator learner tool: an assessment setting (PostgreSQL) shown in the learner's exam. */
+/* The calculator learner tool: an assessment setting (database) shown in the learner's exam. */
 
 beforeEach(resetDatabase);
 afterAll(() => db.$disconnect());

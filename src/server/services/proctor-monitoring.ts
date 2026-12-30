@@ -10,7 +10,7 @@ import { db } from "../db";
 import { loadLiveAttempts } from "./assessment-pause";
 import { syncTimeBasedStatuses } from "./assessments";
 import { closeExpiredAttempts, effectiveDeadline } from "./attempts";
-import { presenceOf } from "./presence";
+import { notSeenPresence, presenceOf, presencesOf } from "./presence";
 import { evidenceCountsByAttempt, listAttemptEvidence } from "./proctoring-evidence";
 import { listAttemptNotifications } from "./proctor-notifications";
 import { listAttemptProctoringEvents } from "./proctoring";
@@ -111,10 +111,12 @@ export async function getProctorMonitoring(actor: SessionUser, assessmentId: str
     orderBy: [{ submittedAt: "desc" }, { terminatedAt: "desc" }, { startedAt: "desc" }],
     select: { id: true, attemptNumber: true, status: true, startedAt: true, submittedAt: true, terminatedAt: true, focusViolations: true, learner: { select: { name: true, email: true } } },
   });
-  const [violations, assignedLearners, evidence] = await Promise.all([
+  const [violations, assignedLearners, evidence, presences] = await Promise.all([
     violationsByAttempt(running.map((r) => r.id)),
     db.assessmentCandidate.count({ where: { assessmentId } }),
     evidenceCountsByAttempt(assessmentId, [...running.map((r) => r.id), ...finished.map((f) => f.id)]),
+    // One presence read for every running attempt (not one per row).
+    presencesOf(running.map((r) => ({ id: r.id, running: true }))),
   ]);
   return {
     assessment: {
@@ -172,7 +174,7 @@ export async function getProctorMonitoring(actor: SessionUser, assessmentId: str
       counted: r.focusViolations,
       violations: violations.get(r.id) ?? EMPTY_VIOLATIONS,
       /** Connected now (exam page heartbeats; phase 6) — connection status, not a violation. Includes camera / face / screen state (phase 7). */
-      presence: presenceOf(r.id, true),
+      presence: presences.get(r.id) ?? notSeenPresence(),
       /** Proctoring evidence snapshots stored for the attempt (phase 7). */
       evidenceCount: evidence.get(r.id) ?? 0,
     })),
@@ -264,7 +266,7 @@ export async function getProctorAttempt(actor: SessionUser, assessmentId: string
     },
     violations: summarizeEvents(events),
     /** Connected now (exam page heartbeats; phase 6); an attempt that has ended is never "online". */
-    presence: presenceOf(attempt.id, running),
+    presence: await presenceOf(attempt.id, running),
     /** Proctoring evidence snapshots, oldest first (metadata only; images via the authorized evidence route). */
     evidence,
     /** Notifications sent to the learner (phase 8), newest first: message, time, sender, read state. */

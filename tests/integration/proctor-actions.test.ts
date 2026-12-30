@@ -13,7 +13,7 @@ import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { assignProctor } from "@/server/services/proctor-assignments";
 import { assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, hoursFromNow, resetDatabase } from "./helpers";
 
-/* Proctor dashboard, phase 3: manual lock and terminate, end to end against PostgreSQL. */
+/* Proctor dashboard, phase 3: manual lock and terminate, end to end against the test database. */
 
 beforeEach(resetDatabase);
 afterAll(() => db.$disconnect());

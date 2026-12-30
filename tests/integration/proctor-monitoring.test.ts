@@ -9,9 +9,9 @@ import { recordProctoringEvent, startOrResumeAttempt, submitAttempt } from "@/se
 import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { assignProctor, unassignProctor } from "@/server/services/proctor-assignments";
 import { getProctorAttempt, getProctorMonitoring, listProctorAssessments } from "@/server/services/proctor-monitoring";
-import { assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, hoursFromNow, resetDatabase } from "./helpers";
+import { TEST_CONSENT, assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, hoursFromNow, resetDatabase } from "./helpers";
 
-/* Proctor dashboard, phase 2: read-only monitoring against PostgreSQL. */
+/* Proctor dashboard, phase 2: read-only monitoring against the test database. */
 
 beforeEach(resetDatabase);
 afterAll(() => db.$disconnect());
@@ -42,7 +42,7 @@ async function world() {
     for (const c of issued) {
       const r = await authenticateExamCredential(c.learner.email, c.code, {}, T);
       const user = (await validateSessionToken(r.ok ? r.token : null, T))!;
-      const view = await startOrResumeAttempt(forAssessment(user, a.id), T);
+      const view = await startOrResumeAttempt(forAssessment(user, a.id), T, TEST_CONSENT);
       sessions.push({ user, attemptId: view.attempt.id });
     }
     return { a, sessions };

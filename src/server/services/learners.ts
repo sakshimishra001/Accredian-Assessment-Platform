@@ -263,7 +263,7 @@ export async function listLearners(actor: SessionUser, filters: { batchId?: stri
     where: {
       role: Role.LEARNER,
       ...(filters.batchId ? { batchMemberships: { some: { batchId: filters.batchId } } } : {}),
-      ...(q ? { OR: [{ name: { contains: q, mode: "insensitive" } }, { email: { contains: q, mode: "insensitive" } }] } : {}),
+      ...(q ? { OR: [{ name: { contains: q } }, { email: { contains: q } }] } : {}),
     },
     orderBy: [{ name: "asc" }],
     take: 500,

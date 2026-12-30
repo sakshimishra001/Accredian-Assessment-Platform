@@ -12,7 +12,7 @@ export const metadata: Metadata = { title: "Proctoring" };
 
 /**
  * Proctoring status. No proctoring provider is integrated in this release, so the page only reports
- * that, and lists (from PostgreSQL) the upcoming or live assessments that asked for proctoring.
+ * that, and lists (from the database) the upcoming or live assessments that asked for proctoring.
  */
 export default async function ProctoringPage() {
   await requireRole(Role.ADMIN);

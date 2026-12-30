@@ -1,5 +1,6 @@
 import { errorResponse, requireApiUser } from "@/server/files/http";
 import { evidenceImage } from "@/server/services/proctoring-evidence";
+import { enforceRequestLimit } from "@/server/security/request-limits";
 
 /*
  * One proctoring evidence image (proctor dashboard, phase 7), for an administrator or a proctor
@@ -17,6 +18,7 @@ export async function GET(_request: Request, ctx: RouteContext<"/api/proctor/ass
   const user = await requireApiUser();
   if (user instanceof Response) return user;
   try {
+    await enforceRequestLimit("download", user.id);
     const { id, attemptId, evidenceId } = await ctx.params;
     const image = await evidenceImage(user, id, attemptId, evidenceId);
     if ("url" in image) return new Response(null, { status: 302, headers: { ...NO_STORE, Location: image.url } });

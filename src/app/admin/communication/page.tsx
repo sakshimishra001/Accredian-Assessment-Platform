@@ -6,7 +6,7 @@ import { CommunicationView } from "./communication-view";
 
 export const metadata: Metadata = { title: "Communication" };
 
-/** Templates and communication history, from PostgreSQL (admin only). */
+/** Templates and communication history, from the database (admin only). */
 export default async function CommunicationPage({ searchParams }: PageProps<"/admin/communication">) {
   const actor = await requireRole(Role.ADMIN);
   const { tab } = await searchParams;

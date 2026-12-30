@@ -1,5 +1,5 @@
 import "server-only";
-import { emitMonitoringEvent, transaction } from "../realtime/publish";
+import { emitMonitoringEvent, retryableTransaction } from "../realtime/publish";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptStatus } from "@/generated/prisma/enums";
@@ -125,7 +125,7 @@ export async function extendAttempt(actor: SessionUser, input: { assessmentId: s
   const assessment = await db.assessment.findUnique({ where: { id: input.assessmentId }, select: { id: true } });
   if (!assessment) throw new NotFoundError("Assessment not found.");
   await closeExpiredAttempts(now, input.assessmentId);
-  return transaction(async (tx) => (await grantOne(tx, actor, input.assessmentId, input.attemptId, minutes, reason, now, null))!);
+  return retryableTransaction("attempt.extend", async (tx) => (await grantOne(tx, actor, input.assessmentId, input.attemptId, minutes, reason, now, null))!);
 }
 
 /**
@@ -154,7 +154,7 @@ export async function extendAttempts(
   if (known !== ids.length) throw new NotFoundError("One or more selected attempts aren’t part of this assessment.");
 
   const operationId = randomUUID();
-  return transaction(async (tx) => {
+  return retryableTransaction("attempt.extend_bulk", async (tx) => {
     // Batch-wide: recorded on the assessment too, so attempts started later inherit it (same total cap).
     let batchExtensionMinutes: number | null = null;
     if (input.scope === "BATCH") {

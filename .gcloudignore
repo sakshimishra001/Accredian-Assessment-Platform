@@ -1,0 +1,15 @@
+# Files `gcloud builds submit` never uploads (cloudbuild.yaml). Everything .gitignore excludes, plus
+# credentials and local tooling that .dockerignore also keeps out of the images.
+#!include:.gitignore
+.git
+.gitignore
+.claude
+*.key
+*.p12
+*.pfx
+**/credentials*.json
+**/*service-account*.json
+**/gcp-*.json
+docker/*.local
+docker/**/*.local
+coverage

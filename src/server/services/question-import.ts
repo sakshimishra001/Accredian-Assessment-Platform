@@ -90,7 +90,7 @@ function parsePayload(raw: unknown): ImportPayload {
 type ImportItem = ImportPayload["sections"][number]["items"][number];
 type ImportQuestion = Extract<ImportItem, { kind: "question" }>["question"];
 
-/** Rows per createMany statement (well under PostgreSQL's bind-parameter limit for every table here). */
+/** Rows per createMany statement (well under MySQL's 65,535 bind-parameter limit for every table here). */
 const INSERT_CHUNK = 500;
 
 async function createInChunks<T>(rows: T[], insert: (chunk: T[]) => Promise<unknown>) {
@@ -143,6 +143,7 @@ function buildImportRows(
       negativeMarks: data.negativeMarks,
       snapshot: snapshot as unknown as Prisma.InputJsonValue,
       questionVersion: 1,
+      allowedFileTypes: [],
     });
     rows.audits.push({ actorId, action: AuditAction.QUESTION_CREATED, entityType: "Question", entityId: id, metadata: { type: data.type } });
     questionsAdded++;
@@ -162,7 +163,7 @@ function buildImportRows(
       } else {
         const groupId = newId();
         const snapshot: GroupSnapshot = { kind: "group", groupType: item.group.groupType, text: item.group.text, passage: item.group.passage };
-        rows.groups.push({ id: groupId, paperId: paper.id, sectionId, parentId: null, position: ++position, groupType: item.group.groupType, snapshot: snapshot as unknown as Prisma.InputJsonValue });
+        rows.groups.push({ id: groupId, paperId: paper.id, sectionId, parentId: null, position: ++position, groupType: item.group.groupType, snapshot: snapshot as unknown as Prisma.InputJsonValue, allowedFileTypes: [] });
         groupsAdded++;
         item.children.forEach((child, ci) => question(sectionId, groupId, ci + 1, child));
       }

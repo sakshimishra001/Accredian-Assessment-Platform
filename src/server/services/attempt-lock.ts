@@ -1,5 +1,5 @@
 import "server-only";
-import { emitMonitoringEvent, transaction } from "../realtime/publish";
+import { emitMonitoringEvent, retryableTransaction } from "../realtime/publish";
 import { AttemptStatus } from "@/generated/prisma/enums";
 import { ConflictError, NotFoundError } from "@/lib/errors";
 import { AuditAction, recordAudit } from "../audit";
@@ -32,7 +32,7 @@ export async function lockAttempt(actor: SessionUser, input: { assessmentId: str
   // An attempt whose time is already up is closed (auto-submitted) first; the lock never overrides that.
   await closeExpiredAttempts(now, input.assessmentId);
 
-  return transaction(async (tx) => {
+  return retryableTransaction("attempt.lock", async (tx) => {
     const { count } = await tx.assessmentAttempt.updateMany({ where: { ...where, status: AttemptStatus.IN_PROGRESS, lockedAt: null }, data: { lockedAt: now } });
     if (count === 0) {
       const current = await tx.assessmentAttempt.findUniqueOrThrow({ where: { id: attempt.id }, select: { status: true, lockedAt: true } });

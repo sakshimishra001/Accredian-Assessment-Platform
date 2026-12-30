@@ -72,11 +72,12 @@ export function sanitizeFileName(name: string) {
 }
 
 /**
- * Validate an uploaded file against the allowed extensions and size limit, checking the content
- * (magic bytes / text) rather than the browser's claim. Returns what the server will store.
+ * The checks that need only the name and size (type allowed, not retired, not empty, within the
+ * limit): the first part of validateUpload, and what a direct-upload ticket is checked against
+ * before any bytes exist. Never sufficient alone — the content is checked when the bytes arrive.
  */
-export function validateUpload(file: { name: string; data: Buffer }, rules: { allowed: readonly string[]; maxBytes: number }, field = "file"): ValidatedFile {
-  const fileName = sanitizeFileName(file.name);
+export function precheckUpload(name: string, sizeBytes: number, rules: { allowed: readonly string[]; maxBytes: number }, field = "file") {
+  const fileName = sanitizeFileName(name);
   const extension = extensionOf(fileName);
   const fail = (message: string): never => {
     throw new ValidationError(message, { [field]: [message] });
@@ -87,8 +88,20 @@ export function validateUpload(file: { name: string; data: Buffer }, rules: { al
   if (!extension || !FILE_TYPES[extension] || !rules.allowed.includes(extension)) {
     fail(`This file type isn’t accepted here. Allowed: ${rules.allowed.map((e) => `.${e}`).join(", ")}.`);
   }
-  if (file.data.length === 0) fail("The file is empty.");
-  if (file.data.length > rules.maxBytes) fail(`The file is too large (${formatBytes(file.data.length)}). The limit is ${formatBytes(rules.maxBytes)}.`);
+  if (sizeBytes === 0) fail("The file is empty.");
+  if (sizeBytes > rules.maxBytes) fail(`The file is too large (${formatBytes(sizeBytes)}). The limit is ${formatBytes(rules.maxBytes)}.`);
+  return { fileName, extension };
+}
+
+/**
+ * Validate an uploaded file against the allowed extensions and size limit, checking the content
+ * (magic bytes / text) rather than the browser's claim. Returns what the server will store.
+ */
+export function validateUpload(file: { name: string; data: Buffer }, rules: { allowed: readonly string[]; maxBytes: number }, field = "file"): ValidatedFile {
+  const { fileName, extension } = precheckUpload(file.name, file.data.length, rules, field);
+  const fail = (message: string): never => {
+    throw new ValidationError(message, { [field]: [message] });
+  };
   if (!contentMatches(extension, file.data)) fail(`The file’s content doesn’t match a .${extension} file.`);
   if (["docx", "xlsx", "pptx"].includes(extension) && hasActiveContent(file.data)) {
     fail("Files with macros or ActiveX controls aren’t accepted. Save a copy without macros and upload that.");

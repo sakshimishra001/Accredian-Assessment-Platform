@@ -18,6 +18,8 @@ const eslintConfig = defineConfig([
     "legacy/**",
     // Self-hosted MediaPipe runtime, copied from node_modules by scripts/copy-mediapipe-assets.mjs
     "public/vendor/**",
+    // Load-test harness: k6 scripts (k6 globals) and the separate Playwright package
+    "loadtest/**",
   ]),
 ]);
 

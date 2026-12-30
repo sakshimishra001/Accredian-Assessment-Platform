@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: "Edit question paper" };
 
 const STEPS: EditorStep[] = ["details", "review", "finish"];
 
-/** Paper editor: structure, questions, finish. Loaded from PostgreSQL; a paper used by an assessment goes to the read-only view. */
+/** Paper editor: structure, questions, finish. Loaded from the database; a paper used by an assessment goes to the read-only view. */
 export default async function EditQuestionPaperPage({ params, searchParams }: PageProps<"/admin/import-questions/[id]/edit">) {
   const actor = await requireRole(Role.ADMIN);
   const { id } = await params;

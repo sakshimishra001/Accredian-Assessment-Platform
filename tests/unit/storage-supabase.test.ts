@@ -84,17 +84,21 @@ describe("SupabaseStorage", () => {
 });
 
 describe("Supabase storage settings", () => {
-  const DB = "postgresql://u:p@db.internal:5432/assessment";
+  const DB = "mysql://u:p@db.internal:3306/assessment";
   const PROD = {
     NODE_ENV: "production",
     DATABASE_URL: DB,
     APP_URL: "https://assessments.example.org",
     EMAIL_PROVIDER: "outbox",
+    REDIS_DRIVER: "memory",
     MALWARE_SCANNER: "none",
+    // outbox/none are only allowed on staging (tested in security-phase2).
+    DEPLOYMENT_STAGE: "staging",
     TRUST_PROXY: "true",
     STORAGE_DRIVER: "supabase",
     SUPABASE_URL: URL_,
     SUPABASE_SERVICE_ROLE_KEY: KEY,
+    EXAM_OPTION_TOKEN_SECRET: "cd".repeat(32),
   };
 
   it("production accepts the supabase driver with URL and key; the bucket defaults to assessment-files", () => {

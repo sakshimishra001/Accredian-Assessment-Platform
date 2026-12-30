@@ -30,12 +30,12 @@ export function buildQuestionWhere(filters: QuestionFilters): Prisma.QuestionWhe
   if (filters.type) where.type = filters.type;
   if (filters.difficulty) where.difficulty = filters.difficulty;
   const topic = filters.topic?.trim();
-  if (topic) where.topic = { equals: topic, mode: "insensitive" };
+  if (topic) where.topic = { equals: topic };
   const q = filters.q?.trim();
   if (q) {
     where.OR = [
-      { text: { contains: q, mode: "insensitive" } },
-      { topic: { contains: q, mode: "insensitive" } },
+      { text: { contains: q } },
+      { topic: { contains: q } },
     ];
   }
   return where;

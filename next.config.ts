@@ -25,6 +25,11 @@ const common = [
 ];
 
 const nextConfig: NextConfig = {
+  // Container images (Dockerfile) set BUILD_STANDALONE=true: a self-contained server.js with only the
+  // traced runtime files. Other builds are unchanged.
+  ...(process.env.BUILD_STANDALONE === "true" ? { output: "standalone" as const } : {}),
+  // tsconfig.json without test and load-test tooling (tsconfig.build.json); `npm run typecheck` checks everything.
+  typescript: { tsconfigPath: "tsconfig.build.json" },
   // The dev-mode badge overlaps the sidebar profile during prototype demos.
   devIndicators: false,
   poweredByHeader: false,

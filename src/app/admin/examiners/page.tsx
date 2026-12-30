@@ -12,7 +12,7 @@ import { listExaminers } from "@/server/services/examiners";
 
 export const metadata: Metadata = { title: "Examiners" };
 
-/** Examiners and their real workload from PostgreSQL. Accounts are managed in Users & Roles. */
+/** Examiners and their real workload from the database. Accounts are managed in Users & Roles. */
 export default async function ExaminersPage() {
   const actor = await requireRole(Role.ADMIN);
   const examiners = await listExaminers(actor);

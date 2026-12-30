@@ -7,7 +7,7 @@ import { MyAssessmentCard } from "../my-assessment";
 
 export const metadata: Metadata = { title: "My Assessments" };
 
-/** Every assessment the learner is assigned to (drafts are never shown), from PostgreSQL. */
+/** Every assessment the learner is assigned to (drafts are never shown), from the database. */
 export default async function LearnerAssessments() {
   const actor = await requireRole(Role.LEARNER);
   const assessments = await listMyAssessments(actor);

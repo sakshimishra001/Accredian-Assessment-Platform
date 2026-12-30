@@ -13,7 +13,7 @@ import { listResultSummaries } from "@/server/services/results";
 
 export const metadata: Metadata = { title: "Results & Reports" };
 
-/** Assessments in the result stages with attempt / evaluation / publication counts, from PostgreSQL. */
+/** Assessments in the result stages with attempt / evaluation / publication counts, from the database. */
 export default async function ResultsPage() {
   const actor = await requireRole(Role.ADMIN);
   const rows = await listResultSummaries(actor);

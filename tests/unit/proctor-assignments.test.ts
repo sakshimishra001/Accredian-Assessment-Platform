@@ -1,10 +1,11 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
  * Proctor dashboard, phase 1: proctors assigned to assessments, and assertCanProctor — the check
  * every proctor-facing service starts with. Runs the real service against an in-memory stand-in for
- * the database (no PostgreSQL needed); tests/integration/proctor-assignments.test.ts repeats the
- * essentials against PostgreSQL.
+ * the database (no database server needed); tests/integration/proctor-assignments.test.ts repeats the
+ * essentials against the MySQL test database.
  */
 
 type User = { id: string; name: string; email: string; role: "ADMIN" | "EXAMINER" | "REVIEWER" | "LEARNER"; status: "ACTIVE" | "DISABLED" };
@@ -43,12 +44,12 @@ const fakeDb = {
       return { count: before - rows.length };
     },
   },
-  auditLog: { create: async ({ data }: { data: Record<string, unknown> }) => void audits.push(data) },
+  auditLog: { createMany: async ({ data }: { data: Record<string, unknown>[] }) => void audits.push(...data) },
   $transaction: async <T,>(fn: (tx: unknown) => Promise<T>) => fn(fakeDb),
 };
 
 vi.mock("@/server/db", () => ({ db: fakeDb }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 
 const { assertCanProctor, assignProctor, proctorAccess, unassignProctor } = await import("@/server/services/proctor-assignments");
 const { ConflictError, ForbiddenError, NotFoundError, ValidationError } = await import("@/lib/errors");

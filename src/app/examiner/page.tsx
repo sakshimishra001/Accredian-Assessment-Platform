@@ -13,7 +13,7 @@ import { EvaluationRows } from "./evaluation-rows";
 
 export const metadata: Metadata = { title: "Examiner dashboard" };
 
-/** Examiner home: only the candidates assigned to this examiner, from PostgreSQL. */
+/** Examiner home: only the candidates assigned to this examiner, from the database. */
 export default async function ExaminerDashboard() {
   const actor = await requireRole(Role.EXAMINER);
   const [rows, assessments] = await Promise.all([listMyEvaluations(actor), listExaminerAssessments(actor)]);

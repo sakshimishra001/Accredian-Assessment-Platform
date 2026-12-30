@@ -1,7 +1,8 @@
 import { readSessionToken } from "@/server/auth/current-user";
 import { validateSessionToken } from "@/server/auth/session";
 import { errorResponse, requireApiUser } from "@/server/files/http";
-import { MAX_SUBSCRIBERS_PER_ASSESSMENT, monitoringBus } from "@/server/realtime/bus";
+import { MAX_SUBSCRIBERS_PER_ASSESSMENT } from "@/server/realtime/bus";
+import { monitoringTransport } from "@/server/realtime/transport";
 import { createMonitoringStream, SSE_HEADERS } from "@/server/realtime/sse";
 import { authorizeMonitoringStream } from "@/server/services/proctor-monitoring";
 
@@ -12,8 +13,10 @@ import { authorizeMonitoringStream } from "@/server/services/proctor-monitoring"
  * stream re-checks access every minute and ends itself after a few minutes; the browser reconnects
  * (authorizing afresh). The dashboard also polls, so it keeps working if this is unavailable.
  *
- * Single-server: events reach only connections on the server process that published them (see
- * server/realtime/bus.ts).
+ * Fan-out: by default (REDIS_DRIVER=memory) events reach only connections on the server process that
+ * published them (server/realtime/bus.ts); with REDIS_DRIVER=upstash, every instance's connections,
+ * through Redis pub/sub (server/realtime/redis-transport.ts). Missed events are covered by the
+ * stream's snapshots and the dashboard's polling either way.
  */
 
 export const dynamic = "force-dynamic";
@@ -26,7 +29,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/proctor/asse
   try {
     const { id } = await ctx.params;
     const assessmentId = await authorizeMonitoringStream(user, id);
-    if (monitoringBus.subscriberCount(assessmentId) >= MAX_SUBSCRIBERS_PER_ASSESSMENT) {
+    if (monitoringTransport.subscriberCount(assessmentId) >= MAX_SUBSCRIBERS_PER_ASSESSMENT) {
       return Response.json({ ok: false, error: "Too many live connections; the dashboard will refresh periodically instead." }, { status: 503 });
     }
     // Only the session token (a string) is kept, to re-check access while the stream is open.
@@ -34,7 +37,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/proctor/asse
     const userId = user.id;
     const stream = createMonitoringStream({
       assessmentId,
-      bus: monitoringBus,
+      transport: monitoringTransport,
       signal: request.signal,
       recheck: async () => {
         const current = await validateSessionToken(token);

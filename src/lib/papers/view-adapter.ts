@@ -18,7 +18,7 @@ const responseOf = (r: DetailResponse): ResponseConfig => ({
 });
 
 /*
- * Maps a question paper loaded from PostgreSQL to the shape the existing read-only paper
+ * Maps a question paper loaded from the database to the shape the existing read-only paper
  * components (QuestionView, PaperStructure, PaperStats) render. Display only — nothing here is
  * stored or edited; the database stays authoritative.
  */

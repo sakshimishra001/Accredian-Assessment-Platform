@@ -11,7 +11,8 @@ import { assignBatchToAssessment } from "@/server/services/candidates";
 import { listMyEvaluations } from "@/server/services/evaluations";
 import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { getAttemptResult, getMyResult, listAssessmentResults, listResultSummaries } from "@/server/services/results";
-import { assessmentInput, createReadyPaper, createBatchWithLearners, createCourse, createUser, hoursFromNow, mcqSingle, resetDatabase, shortAnswer } from "./helpers";
+import { assessmentInput, createReadyPaper, createBatchWithLearners, createCourse, createUser, hoursFromNow, mcqSingle, jsonKeyEquals, resetDatabase, shortAnswer } from "./helpers";
+import { learnerOptionToken } from "@/server/security/option-tokens";
 
 /*
  * Evaluation and results through the server actions the screens use, end to end against
@@ -347,7 +348,9 @@ describe("learner results", () => {
 
     const after = await getMyResult(me, asha.attemptId);
     expect(after).toMatchObject({ resultState: "AVAILABLE", result: { obtained: 5.5, maxMarks: 19, percentage: 28.95, passed: true } });
-    expect(after.result!.questions![0]).toMatchObject({ outcome: "correct", awarded: 2, correctOptionIds: [asha.questions[0].options[1].id] });
+    expect(after.result!.questions![0]).toMatchObject({ outcome: "correct", awarded: 2 });
+    // The result page shows option ids (paper order); the exam showed this attempt's tokens.
+    expect(after.result!.questions![0].correctOptionIds!.map((id) => learnerOptionToken(asha.attemptId, asha.questions[0].assessmentQuestionId, id))).toEqual([asha.questions[0].options[1].id]);
 
     // Another learner's attempt id is "not found", for their own session too.
     await expect(getMyResult(bilalSession, asha.attemptId)).rejects.toBeInstanceOf(NotFoundError);
@@ -375,6 +378,6 @@ describe("learner results", () => {
     expect(me.assessmentId).toBe(assessment.id);
     expect(await getMyResult(me, asha.attemptId)).toMatchObject({ resultState: "AVAILABLE", result: { obtained: 5.5 } });
     await expect(startOrResumeAttempt(me)).rejects.toThrow(/isn’t open|already taken/);
-    expect(await db.auditLog.count({ where: { action: "auth.exam_login_succeeded", metadata: { path: ["resultsOnly"], equals: true } } })).toBe(1);
+    expect(await db.auditLog.count({ where: { action: "auth.exam_login_succeeded", metadata: jsonKeyEquals("resultsOnly", true) } })).toBe(1);
   });
 });

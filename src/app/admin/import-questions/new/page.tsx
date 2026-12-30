@@ -9,7 +9,7 @@ export const metadata: Metadata = { title: "Import question paper" };
 
 const METHODS = ["excel", "word", "pdf", "manual"] as const;
 
-/** Start a question paper: import a file or create manually (admin only). Courses come from PostgreSQL. */
+/** Start a question paper: import a file or create manually (admin only). Courses come from the database. */
 export default async function NewQuestionPaperPage({ searchParams }: PageProps<"/admin/import-questions/new">) {
   const actor = await requireRole(Role.ADMIN);
   const { method } = await searchParams;

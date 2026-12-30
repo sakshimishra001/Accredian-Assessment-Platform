@@ -1,9 +1,10 @@
+import { testDatabaseUrl } from "../support/test-database-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
- * Learner authentication against an in-memory stand-in for the database (no PostgreSQL needed):
+ * Learner authentication against an in-memory stand-in for the database (no database server needed):
  * one persistent password per learner, checked with bcrypt; sessions that belong to the learner,
- * not to an assessment; staff and learner sign-ins kept apart. (End-to-end against PostgreSQL:
+ * not to an assessment; staff and learner sign-ins kept apart. (End-to-end against the MySQL test database:
  * tests/integration/learner-password.test.ts.)
  */
 
@@ -23,14 +24,14 @@ vi.mock("@/server/db", () => ({
       update: async (args: unknown) => void userUpdates.push(args),
     },
     session: { create: async ({ data }: { data: Record<string, unknown> }) => void sessions.push(data) },
-    auditLog: { create: async ({ data }: { data: Record<string, unknown> }) => void audits.push(data) },
+    auditLog: { createMany: async ({ data }: { data: Record<string, unknown>[] }) => void audits.push(...data) },
     examCredential: { update: async () => undefined },
     assessment: { findUnique: async () => ({ publishedAt: null, status: "ACTIVE" }) },
     assessmentCandidate: { findFirst: async () => null },
   },
 }));
 vi.mock("@/server/services/assessments", () => ({ syncTimeBasedStatuses: async () => undefined }));
-vi.stubEnv("DATABASE_URL", "postgresql://unit:unit@localhost:5432/unit_test");
+vi.stubEnv("DATABASE_URL", testDatabaseUrl()); // a MySQL URL; nothing connects (tests/support/test-database-env.ts)
 
 const { hashPassword } = await import("@/server/auth/password");
 const { authenticateLearner } = await import("@/server/auth/exam-login");

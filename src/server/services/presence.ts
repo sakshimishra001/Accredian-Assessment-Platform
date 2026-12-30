@@ -6,7 +6,8 @@ import { NO_MONITORING, parseMonitoringStatus, type MonitoringStatus } from "@/l
 import type { SessionUser } from "../auth/session";
 import { assertRole } from "../authz";
 import { db } from "../db";
-import { presenceStore, type Presence } from "../realtime/presence";
+import { activePresenceStore } from "../realtime/active-presence";
+import type { Presence } from "../realtime/presence";
 import { findOwnRunningAttempt } from "./running-attempt";
 
 /*
@@ -33,7 +34,7 @@ export async function recordPresence(actor: SessionUser, attemptId: string, rawC
   const status = rawStatus === undefined ? undefined : parseMonitoringStatus(rawStatus);
   if (status === null) throw new ValidationError("Invalid monitoring status.");
   const attempt = await findOwnRunningAttempt(actor, attemptId, now);
-  presenceStore.heartbeat({ attemptId: attempt.id, assessmentId: attempt.assessmentId, learnerId: attempt.learnerId, connectionId }, status);
+  await activePresenceStore().heartbeat({ attemptId: attempt.id, assessmentId: attempt.assessmentId, learnerId: attempt.learnerId, connectionId }, status);
   return { ok: true as const };
 }
 
@@ -43,7 +44,7 @@ export async function leavePresence(actor: SessionUser, attemptId: string, rawCo
   const connectionId = connectionIdOf(rawConnectionId);
   const attempt = await db.assessmentAttempt.findFirst({ where: ownAttemptWhere(actor.id, attemptId), select: { id: true } });
   if (!attempt) throw new NotFoundError("Attempt not found.");
-  presenceStore.leave(attempt.id, connectionId);
+  await activePresenceStore().leave(attempt.id, connectionId);
 }
 
 /**
@@ -51,8 +52,23 @@ export async function leavePresence(actor: SessionUser, attemptId: string, rawCo
  * isn't running is never shown as online, and its camera / screen state isn't shown as current; one
  * never seen by this server is offline with no time.
  */
-export function presenceOf(attemptId: string, running: boolean): Presence | { online: false; lastSeenAt: null; status: MonitoringStatus } {
-  const p = presenceStore.get(attemptId);
-  if (!p) return { online: false, lastSeenAt: null, status: NO_MONITORING };
+export type AttemptPresence = Presence | { online: false; lastSeenAt: null; status: MonitoringStatus };
+
+/** An attempt this server has never seen a heartbeat for: offline, with no time. */
+export const notSeenPresence = (): AttemptPresence => ({ online: false, lastSeenAt: null, status: NO_MONITORING });
+
+/** How a stored presence (or its absence) is shown for an attempt that is, or isn't, running. */
+function shownPresence(p: Presence | null | undefined, running: boolean): AttemptPresence {
+  if (!p) return notSeenPresence();
   return running ? p : { online: false, lastSeenAt: p.lastSeenAt, status: NO_MONITORING };
+}
+
+export async function presenceOf(attemptId: string, running: boolean): Promise<AttemptPresence> {
+  return shownPresence(await activePresenceStore().get(attemptId), running);
+}
+
+/** Several attempts' presence in one read (the proctor dashboard's list), same rules as presenceOf. */
+export async function presencesOf(attempts: readonly { id: string; running: boolean }[]): Promise<Map<string, AttemptPresence>> {
+  const found = await activePresenceStore().getMany(attempts.map((a) => a.id));
+  return new Map(attempts.map((a) => [a.id, shownPresence(found.get(a.id), a.running)]));
 }

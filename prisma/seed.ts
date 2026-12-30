@@ -5,10 +5,11 @@
  * assessment and prints them (development only).
  */
 import "dotenv/config";
-import { PrismaPg } from "@prisma/adapter-pg";
 import bcrypt from "bcryptjs";
-import { PrismaClient } from "../src/generated/prisma/client";
-import { ExamCredentialStatus, Role } from "../src/generated/prisma/enums";
+// The application's client: the generated MySQL client and its driver adapter (DATABASE_URL must be
+// mysql://). Creating it doesn't connect; the guard below runs before any query.
+import { ExamCredentialStatus, Role } from "@/generated/prisma/enums";
+import { db as prisma } from "../src/server/db";
 import { generateExamCode } from "../src/server/auth/exam-code";
 import { assertDevDatabase } from "../scripts/db-guard";
 
@@ -24,8 +25,6 @@ if (!process.env.DATABASE_URL) {
   console.error("DATABASE_URL must be set in .env before seeding.");
   process.exit(1);
 }
-
-const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
 
 const users = [
   { email: "admin@example.com", name: "Asha Admin", role: Role.ADMIN },

@@ -87,7 +87,7 @@ const RECENT_ACTIONS = ["assessment.created", "assessment.status_changed", "exam
 const istDay = (d: Date) => new Date(d.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
 
 /**
- * The admin dashboard, from PostgreSQL: assessments by status, the evaluation backlog (per examiner),
+ * The admin dashboard, from the database: assessments by status, the evaluation backlog (per examiner),
  * what's coming up, and learner submissions per day (IST) over the last `days` days.
  */
 export async function getAdminOverview(actor: SessionUser, days: number, now: Date = new Date()) {

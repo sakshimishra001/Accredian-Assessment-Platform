@@ -154,18 +154,24 @@ describe("exam credentials", () => {
     await expect(examSession("rahul@gmail.com", lead)).resolves.toMatchObject({ assessmentId: leadership.id });
   });
 
-  it("cannot be used with another learner's email or for another assessment", async () => {
-    const { admin, aiFinal, leadership, rahul } = await scenario();
+  it("cannot be used with another learner's email; across assessments a learner reaches only their own candidacies", async () => {
+    const { admin, aiFinal, leadership, rahul, aiPriya } = await scenario();
     const issued = await issueExamCredentials(admin, aiFinal.id);
     const rahulCode = codeFor(issued, "rahul@gmail.com");
 
     await expect(authenticateExamCredential("priya@gmail.com", rahulCode)).resolves.toMatchObject({ ok: false, reason: "invalid_credentials" });
 
-    // Rahul's AI Final session gives no access to his Leadership candidacy.
+    // Approved rule: a learner may reach their OWN candidacies across assessments (Rahul's AI Final
+    // session reaches his Leadership candidacy) — never another learner's.
     const session = await examSession("rahul@gmail.com", rahulCode);
     const leadCandidate = (await listCandidates(admin, leadership.id)).find((c) => c.learner.id === rahul.id)!;
-    await expect(getCandidate(session, leadership.id, leadCandidate.id)).rejects.toBeInstanceOf(NotFoundError);
-    await expect(listCandidates(session, leadership.id)).resolves.toEqual([]);
+    await expect(getCandidate(session, leadership.id, leadCandidate.id)).resolves.toMatchObject({ id: leadCandidate.id, learner: { id: rahul.id } });
+    const leadList = await listCandidates(session, leadership.id);
+    expect(leadList.map((c) => c.learner.id)).toEqual([rahul.id]);
+    // Same assessment as his session: only his own row is listed, and Priya's candidacy is not found.
+    const aiList = await listCandidates(session, aiFinal.id);
+    expect(aiList.map((c) => c.learner.id)).toEqual([rahul.id]);
+    await expect(getCandidate(session, aiFinal.id, aiPriya.id)).rejects.toBeInstanceOf(NotFoundError);
     await expect(getMyCandidacy(session)).resolves.toMatchObject({ assessment: { id: aiFinal.id } });
   });
 
@@ -379,7 +385,7 @@ describe("admin", () => {
     await expect(assignExaminer(admin, leadership.id, [leadRahul.id], examiner1.id)).rejects.toBeInstanceOf(ValidationError);
   });
 
-  it("assigns a whole batch of the assessment's course, skipping existing candidates", async () => {
+  it("assigns a whole batch, skipping existing candidates; batches aren't course-bound", async () => {
     const { admin, course, aiFinal, rahul } = await scenario();
     const newcomer = await createLearner(admin, { name: "Neha Gupta", email: "neha@gmail.com" });
     const batch = await db.batch.create({ data: { code: "B2", name: "Batch 2", courseId: course.id } });
@@ -390,7 +396,9 @@ describe("admin", () => {
 
     const otherCourse = await createCourse();
     const otherBatch = await db.batch.create({ data: { code: "B3", name: "Other", courseId: otherCourse.id } });
-    await expect(assignBatchToAssessment(admin, aiFinal.id, otherBatch.id)).rejects.toBeInstanceOf(ValidationError);
+    // A batch of another course can be assigned too (no course matching); this one has no learners.
+    await expect(assignBatchToAssessment(admin, aiFinal.id, otherBatch.id)).resolves.toBe(0);
+    expect(await listCandidates(admin, aiFinal.id)).toHaveLength(4);
   });
 
   it("only assigns learner accounts as candidates", async () => {

@@ -3,7 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 import { Paperclip, Trash2, Upload } from "lucide-react";
-import { FileChip, uploadFile } from "@/components/files/file-preview";
+import { uploadDirectOrProxied } from "@/components/files/direct-upload";
+import { FileChip } from "@/components/files/file-preview";
 import { ConfirmDialog, Field } from "@/components/proto/controls";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -86,7 +87,7 @@ function AddMaterialDialog({ itemId, label, onClose }: { itemId: string; label: 
   async function save() {
     if (!file) return setError("Choose a file.");
     setPending(true);
-    const r = await uploadFile("/api/files/materials", { paperQuestionId: itemId, description }, file);
+    const r = await uploadDirectOrProxied({ purpose: "material", paperQuestionId: itemId, description }, { url: "/api/files/materials", fields: { paperQuestionId: itemId, description } }, file);
     setPending(false);
     if (!r.ok) return setError(r.error);
     onClose(file.name);

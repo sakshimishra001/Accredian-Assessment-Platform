@@ -45,7 +45,7 @@ export interface LiveState {
   startAt: Date;
   endAt: Date;
   pausedAt: Date | null;
-  /** Attempts in progress right now (from PostgreSQL). */
+  /** Attempts in progress right now (from the database). */
   runningAttempts: number;
   running: RunningAttempt[];
   /** When the server computed the remaining times. */

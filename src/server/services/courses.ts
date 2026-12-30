@@ -27,7 +27,7 @@ async function assertCourseUnique(tx: DbTx, values: { code?: string; name?: stri
   if (values.code && (await tx.course.count({ where: { code: values.code, ...not } }))) {
     throw new ConflictError("A course with this code already exists.");
   }
-  if (values.name && (await tx.course.count({ where: { name: { equals: values.name, mode: "insensitive" }, ...not } }))) {
+  if (values.name && (await tx.course.count({ where: { name: { equals: values.name }, ...not } }))) {
     throw new ConflictError("A course with this name already exists.");
   }
 }

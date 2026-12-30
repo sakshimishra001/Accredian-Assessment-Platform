@@ -1,0 +1,50 @@
+{
+  "node": "v24.13.0",
+  "results": [
+    {
+      "name": "T1 PrismaPg(pg.Pool) with custom stream factory",
+      "ok": true,
+      "detail": "stream factory calls=1"
+    },
+    {
+      "name": "T2 pool max=5 bounds connections (40 concurrent queries)",
+      "ok": true,
+      "detail": "connections opened via factory=5, idle backends now=5"
+    },
+    {
+      "name": "T3 send() via fromPrisma(tx) commits with the business row",
+      "ok": true,
+      "detail": "jobs 0→1, items=1"
+    },
+    {
+      "name": "T4 rollback discards both the job and the business row",
+      "ok": true,
+      "detail": "jobs 1→1, items=0"
+    },
+    {
+      "name": "T5 singletonKey suppresses a duplicate queued job",
+      "ok": false,
+      "detail": "first=id second=id"
+    },
+    {
+      "name": "T6 failed job is retried and completes",
+      "ok": true,
+      "detail": "handler runs=2, state=completed, retry_count=1"
+    },
+    {
+      "name": "T7 localConcurrency=2 bounds parallel handlers",
+      "ok": true,
+      "detail": "done=8, maxActive=2"
+    },
+    {
+      "name": "T8 expired (abandoned) job returns to retry",
+      "ok": false,
+      "detail": "not observed within 40 s (maintenance interval may be longer)"
+    },
+    {
+      "name": "T9 pg-boss created its own schema at start()",
+      "ok": true,
+      "detail": "schema=pgboss"
+    }
+  ]
+}

@@ -10,7 +10,8 @@ import { getMyAttemptClock, getMyExamOverview, recordProctoringEvent, saveRespon
 import { issueExamCredentials } from "@/server/services/exam-credentials";
 import { getLearnerLandingPath, listMyAssessments } from "@/server/services/learner-home";
 import { issueLearnerPasswords } from "@/server/services/learner-passwords";
-import { assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, createUser, hoursFromNow, resetDatabase, TEST_PASSWORD } from "./helpers";
+import { TEST_CONSENT, assessmentInput, createActor, createBatchWithLearners, createCourse, createReadyPaper, createUser, hoursFromNow, resetDatabase, TEST_PASSWORD, storedOptionIds } from "./helpers";
+import { learnerOptionToken } from "@/server/security/option-tokens";
 
 /*
  * One persistent password per learner (User.passwordHash) for all their assigned assessments;
@@ -59,7 +60,7 @@ describe("persistent learner password", () => {
     // The same session opens X and Y — each because the learner is assigned to it.
     for (const a of [w.x, w.y]) {
       expect((await getMyExamOverview(forAssessment(user, a.id), w.T)).assessment.id).toBe(a.id);
-      const view = await startOrResumeAttempt(forAssessment(user, a.id), w.T);
+      const view = await startOrResumeAttempt(forAssessment(user, a.id), w.T, TEST_CONSENT);
       expect(view.attempt.status).toBe("IN_PROGRESS");
     }
     expect(await db.examCredential.count()).toBe(0);
@@ -107,7 +108,7 @@ describe("persistent learner password", () => {
     const r = await authenticateLearner(legacy.learner.email, legacy.code.toLowerCase(), {}, T);
     expect(r).toMatchObject({ ok: true, method: "exam_credential" });
     const user = (await validateSessionToken(r.ok ? r.token : null, T))!;
-    expect((await startOrResumeAttempt(forAssessment(user, a.id), T)).attempt.status).toBe("IN_PROGRESS");
+    expect((await startOrResumeAttempt(forAssessment(user, a.id), T, TEST_CONSENT)).attempt.status).toBe("IN_PROGRESS");
 
     const [issued] = await issueLearnerPasswords(admin, a.id);
     // A first password doesn't sign the learner out mid-exam…
@@ -130,7 +131,7 @@ describe("access is by assignment", () => {
     const foreign = await createAssessment(other, assessmentInput(course.id, { paperId: paper.id, batchId: batch.id, startAt: hoursFromNow(1), endAt: hoursFromNow(4), durationMinutes: 60 }));
     await publishAssessmentForBatch(other, foreign.id);
     await expect(getMyExamOverview(forAssessment(user, foreign.id), w.T)).rejects.toBeInstanceOf(NotFoundError);
-    await expect(startOrResumeAttempt(forAssessment(user, foreign.id), w.T)).rejects.toBeInstanceOf(ConflictError);
+    await expect(startOrResumeAttempt(forAssessment(user, foreign.id), w.T, TEST_CONSENT)).rejects.toBeInstanceOf(ConflictError);
     expect(await db.assessmentAttempt.count({ where: { assessmentId: foreign.id } })).toBe(0);
     expect((await listMyAssessments(user, w.T)).map((o) => o.assessment.id).sort()).toEqual([w.x.id, w.y.id].sort());
   });
@@ -150,7 +151,7 @@ describe("post-login routing (server-side)", () => {
     const w = await world();
     const user = await w.signIn();
     expect(await getLearnerLandingPath(user, w.T)).toBe(`/learner/assessment/${w.x.id}`);
-    await startOrResumeAttempt(forAssessment(user, w.x.id), w.T);
+    await startOrResumeAttempt(forAssessment(user, w.x.id), w.T, TEST_CONSENT);
     expect(await getLearnerLandingPath(user, at(w.T, 1))).toBe(`/learner/assessment/${w.x.id}`);
   });
 
@@ -169,15 +170,15 @@ describe("post-login routing (server-side)", () => {
   it("G: submitted → dashboard; terminated → dashboard (no restart)", async () => {
     const w = await world();
     const user = await w.signIn();
-    const view = await startOrResumeAttempt(forAssessment(user, w.x.id), w.T);
+    const view = await startOrResumeAttempt(forAssessment(user, w.x.id), w.T, TEST_CONSENT);
     await submitAttempt(user, view.attempt.id, { responses: [] }, at(w.T, 2));
     expect(await getLearnerLandingPath(user, at(w.T, 3))).toBe("/learner");
 
     const other = await w.signIn(1);
-    const v2 = await startOrResumeAttempt(forAssessment(other, w.x.id), w.T);
+    const v2 = await startOrResumeAttempt(forAssessment(other, w.x.id), w.T, TEST_CONSENT);
     await db.assessmentAttempt.update({ where: { id: v2.attempt.id }, data: { status: "TERMINATED", terminatedAt: w.T, terminationReason: "test" } });
     expect(await getLearnerLandingPath(other, at(w.T, 3))).toBe("/learner");
-    await expect(startOrResumeAttempt(forAssessment(other, w.x.id), at(w.T, 4))).rejects.toBeInstanceOf(ConflictError);
+    await expect(startOrResumeAttempt(forAssessment(other, w.x.id), at(w.T, 4), TEST_CONSENT)).rejects.toBeInstanceOf(ConflictError);
   });
 
   it("several active assessments at once → dashboard (the learner chooses)", async () => {
@@ -185,7 +186,7 @@ describe("post-login routing (server-side)", () => {
     const user = await w.signIn();
     expect(await getLearnerLandingPath(user, w.T)).toBe("/learner");
     // …unless one of them is already running: that one.
-    await startOrResumeAttempt(forAssessment(user, w.y.id), w.T);
+    await startOrResumeAttempt(forAssessment(user, w.y.id), w.T, TEST_CONSENT);
     expect(await getLearnerLandingPath(user, w.T)).toBe(`/learner/assessment/${w.y.id}`);
   });
 });
@@ -215,10 +216,12 @@ describe("unchanged", () => {
     const T = at(startAt, 5);
     const r = await authenticateLearner(p.learner.email, p.password, {}, T);
     const user = (await validateSessionToken(r.ok ? r.token : null, T))!;
-    const view = await startOrResumeAttempt(forAssessment(user, a.id), T);
+    const view = await startOrResumeAttempt(forAssessment(user, a.id), T, TEST_CONSENT);
     expect(view.assessment).toMatchObject({ focusMonitoring: { maxViolations: 2, action: "TERMINATE" }, camera: { maxViolations: 2, action: "TERMINATE" } });
-    expect(await recordProctoringEvent(user, view.attempt.id, { eventType: "CAMERA_DISABLED", incidentId: "incident-aaaa-1" }, at(T, 1))).toMatchObject({ recorded: true, outcome: "WARNING", violations: 1 });
-    expect(await recordProctoringEvent(user, view.attempt.id, { eventType: "FOCUS_LOST", incidentId: "incident-aaaa-2" }, at(T, 2))).toMatchObject({ recorded: true, outcome: "TERMINATED", violations: 2 });
+    // Camera events are notices (recorded, not counted); focus losses count and are enforced.
+    expect(await recordProctoringEvent(user, view.attempt.id, { eventType: "CAMERA_DISABLED", incidentId: "incident-aaaa-1" }, at(T, 1))).toMatchObject({ recorded: true, outcome: "RECORDED", violations: 0 });
+    expect(await recordProctoringEvent(user, view.attempt.id, { eventType: "FOCUS_LOST", incidentId: "incident-aaaa-2" }, at(T, 2))).toMatchObject({ recorded: true, outcome: "WARNING", violations: 1 });
+    expect(await recordProctoringEvent(user, view.attempt.id, { eventType: "FOCUS_LOST", incidentId: "incident-aaaa-3" }, at(T, 3))).toMatchObject({ recorded: true, outcome: "TERMINATED", violations: 2 });
   });
 });
 
@@ -234,16 +237,16 @@ describe("regression: legacy exam-password session taking another assigned asses
     expect(session.assessmentId).toBe(w.x.id); // the session's default (legacy) assessment
 
     // The learner opens Y (the page takes the assessment from the URL).
-    const view = await startOrResumeAttempt(forAssessment(session, w.y.id), w.T);
+    const view = await startOrResumeAttempt(forAssessment(session, w.y.id), w.T, TEST_CONSENT);
     const q = view.sections.flatMap((s) => s.items)[0] as { assessmentQuestionId: string; options: { id: string }[] };
     // The actions then use the session actor as-is — they must still find Y's attempt.
     expect(await saveResponses(session, view.attempt.id, { responses: [{ assessmentQuestionId: q.assessmentQuestionId, selectedOptionIds: [q.options[0].id], clientSeq: 1 }] }, at(w.T, 1))).toMatchObject({ saved: 1 });
     expect(await getMyAttemptClock(session, view.attempt.id, at(w.T, 1))).toMatchObject({ status: "IN_PROGRESS" });
     const saved = await db.attemptResponse.findFirstOrThrow({ where: { attemptId: view.attempt.id } });
-    expect(saved).toMatchObject({ assessmentId: w.y.id, selectedOptionIds: [q.options[0].id] });
+    expect({ ...saved, selectedOptionIds: storedOptionIds(saved.selectedOptionIds).map((id) => learnerOptionToken(view.attempt.id, saved.assessmentQuestionId, id)) }).toMatchObject({ assessmentId: w.y.id, selectedOptionIds: [q.options[0].id] });
 
     // Refresh: the same attempt, with the saved answer.
-    const again = await startOrResumeAttempt(forAssessment(session, w.y.id), at(w.T, 2));
+    const again = await startOrResumeAttempt(forAssessment(session, w.y.id), at(w.T, 2), TEST_CONSENT);
     expect(again.attempt.id).toBe(view.attempt.id);
     expect(again.responses).toEqual([expect.objectContaining({ assessmentQuestionId: q.assessmentQuestionId, selectedOptionIds: [q.options[0].id] })]);
 

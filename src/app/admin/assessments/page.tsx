@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: "Assessments" };
 /** Request time, passed to the view so date filters agree between server and client renders. */
 const requestTime = () => Date.now();
 
-/** Assessment list, loaded from PostgreSQL (admin only). Statuses are brought up to date by the service. */
+/** Assessment list, loaded from the database (admin only). Statuses are brought up to date by the service. */
 export default async function AssessmentsPage({ searchParams }: PageProps<"/admin/assessments">) {
   const actor = await requireRole(Role.ADMIN);
   const { tab } = await searchParams;

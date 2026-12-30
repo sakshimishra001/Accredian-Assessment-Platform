@@ -46,7 +46,7 @@ function describe(a: Overview["recentActivity"][number]) {
   return "Updated";
 }
 
-/** Admin home: live figures from PostgreSQL; empty states where there is nothing yet. */
+/** Admin home: live figures from the database; empty states where there is nothing yet. */
 export default async function AdminDashboard({ searchParams }: PageProps<"/admin">) {
   const actor = await requireRole(Role.ADMIN);
   const { range } = await searchParams;

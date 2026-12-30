@@ -6,7 +6,7 @@ import { CoursesView } from "./courses-view";
 
 export const metadata: Metadata = { title: "Courses" };
 
-/** Courses from PostgreSQL (admin only). */
+/** Courses from the database (admin only). */
 export default async function CoursesPage() {
   const actor = await requireRole(Role.ADMIN);
   const courses = await listCourses(actor);

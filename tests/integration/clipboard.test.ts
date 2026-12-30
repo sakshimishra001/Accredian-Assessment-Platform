@@ -21,7 +21,7 @@ import {
 } from "@/server/services/attempts";
 import { assignBatchToAssessment } from "@/server/services/candidates";
 import { issueExamCredentials } from "@/server/services/exam-credentials";
-import { assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase } from "./helpers";
+import { TEST_CONSENT, assessmentInput, createActor, createReadyPaper, createBatchWithLearners, createCourse, hoursFromNow, mcqSingle, resetDatabase } from "./helpers";
 
 /*
  * Proctoring V1 step 3 — clipboard monitoring, server side: copy / cut / paste reports go through the
@@ -57,7 +57,7 @@ async function scenario(settings: Record<string, unknown> = {}) {
   }
   async function start(i = 0) {
     const user = await login(i);
-    const view = await startOrResumeAttempt(user, T);
+    const view = await startOrResumeAttempt(user, T, TEST_CONSENT);
     return { user, attemptId: view.attempt.id, view, mcq: view.sections.flatMap((s) => s.items as ExamQuestion[])[0] };
   }
   return { admin, assessment, T, login, start };
@@ -126,9 +126,10 @@ describe("recording operations", () => {
       await expect(recordProctoringEvent(l.user, l.attemptId, op("CLIPBOARD_PASTE", forged), at(s.T, 1))).rejects.toBeInstanceOf(ValidationError);
     }
     await recordProctoringEvent(l.user, l.attemptId, op("CLIPBOARD_PASTE"), at(s.T, 2));
+    // The stored JSON as text (CAST(... AS CHAR)).
     const [{ hits }] = await db.$queryRaw<{ hits: bigint }[]>`
-      SELECT (SELECT count(*) FROM "proctoring_events" WHERE "metadata"::text LIKE ${"%" + SECRET + "%"})
-           + (SELECT count(*) FROM "audit_logs" WHERE "metadata"::text LIKE ${"%" + SECRET + "%"}) AS hits`;
+      SELECT (SELECT COUNT(*) FROM \`proctoring_events\` WHERE CAST(\`metadata\` AS CHAR) LIKE ${"%" + SECRET + "%"})
+           + (SELECT COUNT(*) FROM \`audit_logs\` WHERE CAST(\`metadata\` AS CHAR) LIKE ${"%" + SECRET + "%"}) AS hits`;
     expect(Number(hits)).toBe(0);
     expect(await events(l.attemptId)).toMatchObject([{ eventType: "CLIPBOARD_PASTE", violationNumber: 1, metadata: null }]);
   });

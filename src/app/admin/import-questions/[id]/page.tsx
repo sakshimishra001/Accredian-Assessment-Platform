@@ -8,7 +8,7 @@ import { PaperDetailView } from "./paper-detail-view";
 
 export const metadata: Metadata = { title: "Question paper" };
 
-/** Read-only view of one question paper, loaded from PostgreSQL. */
+/** Read-only view of one question paper, loaded from the database. */
 export default async function PaperDetailPage({ params }: PageProps<"/admin/import-questions/[id]">) {
   const actor = await requireRole(Role.ADMIN);
   const { id } = await params;
